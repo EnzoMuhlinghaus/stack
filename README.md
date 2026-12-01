@@ -76,7 +76,6 @@ pull the skills without losing them:
 
 ```markdown
 Loop reviewer: --agent antigravity --model gemini-4-neon-high
-Machines: Xylophone (macOS), Mellotron (Linux, always on)
 ```
 
 Add a `Council:` line there when you name council members.
