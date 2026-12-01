@@ -30,7 +30,8 @@ continue.
 - Orca only: every sub-agent (worker, reviewer, council member, copywriter) is
   an Orca worker, on this machine or another one with `--on <name>`. Never call
   an agent CLI (`pi -p`, `agy -p`, `claude -p`) yourself, and never start one
-  over ssh.
+  over ssh. The one exception is your own harness's built-in subagents, under
+  Delegation.
 - Agents fetch what they need themselves. Never ask the user to sign in, copy a
   key, or click in their browser.
 - Credentials come from 1Password through a service-account token the login
@@ -48,7 +49,8 @@ continue.
   point it out at a natural pause and offer to capture it, never unprompted. Use
   the smallest artifact that holds it: a line in the repo's `AGENTS.md` or docs,
   then a skill (in the repo's `.claude/skills/` or this `stack` repo), then an
-  agent. The `reflect` skill does this.
+  agent. The `reflect` skill does this, and `correct` turns a repeated mistake
+  into a check.
 - Keep temporary artifacts out of the repo: screenshots, one-off scripts,
   briefs, handoff notes. Keep them outside, delete them when done, and check
   `git status` before handoff.
@@ -90,8 +92,8 @@ delegate without asking.
 - **Visual work** (UI changes, simulator screenshots, Light and Dark checks,
   design tools): a Claude worker, never pi. Sonnet to capture and check
   screenshots of a known state, Opus for design judgement or library edits.
-- **Copywriting**: Gemini 4 Neon is the official copywriter for every string a
-  player or admin reads. Brief it with the string's context and the repo's
+- **Copywriting**: Gemini 4 Neon is the official copywriter for every
+  user-facing string. Brief it with the string's context and the repo's
   language rules, as a read-only Orca worker (`worker-start --agent antigravity
   --model gemini-4-neon-high`); its `worker_done` carries the variants. Pick a
   variant, check it against those rules, and place it yourself. Neon writes; it

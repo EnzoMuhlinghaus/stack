@@ -14,9 +14,9 @@ of scope creep and don't be scared to push back.
 
 ## Reviewer
 
-Read the `Loop reviewer:` line under `## Settings` in the `orchestra-mode`
-skill (`~/.agents/skills/orchestra-mode/SKILL.md`) first, then the repo's
-`AGENTS.md`. A line looks like `Loop reviewer: opencode-go/gpt-6-luna`. Use the
+Read the `Loop reviewer:` line from the repo's `AGENTS.md`
+first, since it is the more specific setting, then from `## Settings` in the
+`orchestra-mode` skill (`~/.agents/skills/orchestra-mode/SKILL.md`). A line looks like `Loop reviewer: opencode-go/gpt-6-luna`. Use the
 one the user names in the request first, then that setting. If neither names
 one, ask. Do not pick a model yourself, and do not substitute when the named
 one fails.

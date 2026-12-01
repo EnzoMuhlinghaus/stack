@@ -35,7 +35,8 @@ Some skills call others. Install the ones they need too:
 - `takeover` uses `modernize`, `file-pr`, `babysit-pr`, and `leaving-pr-comments`.
 - `file-pr`, `babysit-pr`, and `modernize` use `leaving-pr-comments`.
 
-No skill force-pushes. Only `full-send` and `full-send-fast` merge.
+No skill force-pushes. Only `full-send` and `full-send-fast` merge on their
+own; `orchestra-mode` merges only within the repo's own merge rules.
 
 ## Install
 
@@ -46,8 +47,7 @@ git clone https://github.com/EnzoMuhlinghaus/stack ~/dev/stack
 
 `install.sh` links each skill into `~/.agents/skills/`, which Codex, the
 `skills` CLI and Orca read, and links `~/.claude/skills/<name>` to that
-entry for Claude Code. When `~/.gemini/config` exists, it also links
-`~/.gemini/config/skills/<name>` to the checkout for the Gemini CLI. Each
+entry for Claude Code. The Antigravity CLI reads `~/.agents/skills/` too. Each
 machine keeps one copy of the skills, its checkout. Running it again is safe:
 it replaces only its own links, never a real file or folder, and removes links
 to skills that no longer exist.

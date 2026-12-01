@@ -6,9 +6,9 @@ description: Trigger this if the user says 'council'.
 # Council
 
 Bring in several delegates to help with the user's request, usually for review
-or feedback. Read a `Council:` line under `## Settings` in the `orchestra-mode`
-skill (`~/.agents/skills/orchestra-mode/SKILL.md`) first, then the repo's
-`AGENTS.md`. A line looks like `Council: claude-opus, opencode-go/glm-5.3,
+or feedback. Read a `Council:` line from the repo's `AGENTS.md`
+first, since it is the more specific setting, then from `## Settings` in the
+`orchestra-mode` skill (`~/.agents/skills/orchestra-mode/SKILL.md`). A line looks like `Council: claude-opus, opencode-go/glm-5.3,
 opencode-go/kimi-k3.1-pro`. Use those, at high reasoning effort. If none are
 named, ask. If a named member is unavailable, report it instead of
 substituting.

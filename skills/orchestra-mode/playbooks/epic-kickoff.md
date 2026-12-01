@@ -27,12 +27,14 @@ For each issue, decide:
   design judgement.
 - **Loop review**: yes when the change touches money, security, or state, or
   when the user asked for it. No for mechanical and docs work.
-- **Worktree**: its own worktree when it edits files another open issue edits.
+- **Worktree**: every issue that edits files gets its own worktree and branch,
+  since each one ends in its own PR.
+- **Merge**: who merges its PR under the repo's rules.
 
 ## Present the batch and wait
 
 Show the user the batch in one message: each issue with its number and title,
-its worker and effort, whether it gets loop review, and what it depends on. Name
+its worker and effort, whether it gets loop review, who merges it, and what it depends on. Name
 the riskiest issue and why.
 
 Then wait for agreement. Do not start a worker, open a branch, or file anything
