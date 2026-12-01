@@ -133,12 +133,11 @@ the skills update without losing the settings.
 
 ```
 Loop reviewer: --agent antigravity --model gemini-4-neon-high
-Machines: Xylophone (macOS), Mellotron (Linux, always on)
 ```
 
-Xylophone: macOS, iOS simulators, design tools, visual work. Mellotron: Linux,
-always on, Android builds, headless browsers. Start a worker on the other
-machine with `--on <name>`, one orchestrator session at a time.
+`orca host list` names the paired machines. Start a worker on another one with
+`--on <name>`: iOS simulators and design tools need the macOS one. Run one
+orchestrator session at a time.
 
 ## Playbooks
 
