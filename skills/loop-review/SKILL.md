@@ -14,10 +14,12 @@ of scope creep and don't be scared to push back.
 
 ## Reviewer
 
-The user's instructions (`CLAUDE.md`, `AGENTS.md`) name the reviewer model,
-for example `Loop reviewer: opencode-go/gpt-6-luna`. Use the one the user
-names in the request first, then that setting. If neither names one, ask. Do
-not pick a model yourself, and do not substitute when the named one fails.
+Read the `Loop reviewer:` line from the repo's `AGENTS.md`
+first, since it is the more specific setting, then from `## Settings` in the
+`orchestra-mode` skill (`~/.agents/skills/orchestra-mode/SKILL.md`). A line looks like `Loop reviewer: opencode-go/gpt-6-luna`. Use the
+one the user names in the request first, then that setting. If neither names
+one, ask. Do not pick a model yourself, and do not substitute when the named
+one fails.
 
 Prefer a model from a different family than the one doing the work: the point
 is a second set of blind spots.
@@ -59,7 +61,7 @@ Save the diff to a file outside the worktree
 (`git diff <base> [-- <paths>] > <tmp>/review.diff`, plus untracked files).
 
 Run every round as one supervised Orca worker, never by calling an agent CLI
-yourself. The user's instructions name the reviewer as an Orca agent and model,
+yourself. The reviewer setting names the reviewer as an Orca agent and model,
 for example `Loop reviewer: --agent antigravity --model gemini-4-neon-high`.
 A bare `<provider/id>` names a pi model (`--agent pi --model <provider/id>
 --effort high`). Put the brief in a spec file and start the worker in the same
@@ -92,6 +94,8 @@ Skip style unless it hides a bug. Hold to the smallest change. Flag code,
 tests, or guards the intent does not need. Other paths, rare cases, small
 perf, extra compat: nits.
 blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
+Every finding states its proof level: 1 said so, 2 line cited, 3 failure
+walked, 4 ran it, 5 reproduced in the app. A finding below 2 is a nit.
 Report the whole review in worker_done, not in chat and not as a short
 summary (use --body-file with a file outside the repo), with outcome
 succeeded even when the verdict is CHANGES:
