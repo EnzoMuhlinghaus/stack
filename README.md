@@ -3,9 +3,7 @@
 Agent skills for a setup where [Claude Code](https://claude.com/claude-code)
 orchestrates, [Orca](https://github.com/stablyai/orca) runs worktrees and
 workers, and [pi](https://github.com/earendil-works/pi) is a cheap worker on
-other providers' models. Forked from
-[t3dotgg/tstack](https://github.com/t3dotgg/tstack), which targets Claude Code,
-Codex, and T3 Code.
+other providers' models.
 
 ## Skills
 
@@ -88,10 +86,10 @@ Review bots: gating `my-review-bot`, advisory `coderabbit`
 
 ## License
 
-[MIT](LICENSE). Original work by Theo Browne in
-[t3dotgg/tstack](https://github.com/t3dotgg/tstack). `prune-tests` comes from
-[caldoai/skills](https://github.com/caldoai/skills) under its own
-[MIT license](skills/prune-tests/LICENSE). `correct`, `reflect`, and parts of
-`orchestra-mode` come from the `pstack` plugin in
+[MIT](LICENSE). Originally based on
+[t3dotgg/tstack](https://github.com/t3dotgg/tstack) by Theo Browne.
+`prune-tests` comes from [caldoai/skills](https://github.com/caldoai/skills)
+under its own [MIT license](skills/prune-tests/LICENSE). `correct`, `reflect`,
+and parts of `orchestra-mode` come from the `pstack` plugin in
 [cursor/plugins](https://github.com/cursor/plugins) by Lauren Tan, under its own
 [MIT license](skills/correct/LICENSE).
