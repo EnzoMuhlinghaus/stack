@@ -1,0 +1,153 @@
+#!/usr/bin/env python3
+"""dispatch-worker: guardrailed Orca worker launcher for zoz-mode.
+
+Replaces repeated prose in delegation specs by:
+  - Prepends worker.md (or orchestrator.md for --role orchestrator) to every spec.
+  - Prepends a strict read-only fence for reviewer and copywriter roles.
+  - Enforces hard delegation rules before calling `orca orchestration worker-start`:
+      * Visual work never uses pi (exit 2).
+      * Claude workers never exceed `high` effort (exit 2).
+      * Every launch goes through Orca (never raw `pi -p`, `agy -p`, `claude -p`).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Sequence
+
+SKILL_DIR = Path(__file__).resolve().parent.parent
+SKILLS_ROOT = SKILL_DIR.parent
+WORKER_CONTRACT = SKILL_DIR / "worker.md"
+ORCHESTRATOR_CONTRACT = SKILL_DIR / "orchestrator.md"
+UNSLOP_RULES = SKILLS_ROOT / "unslop" / "SKILL.md"
+
+ROLES = ("worker", "visual", "reviewer", "copywriter", "orchestrator")
+CLAUDE_FORBIDDEN_EFFORTS = {"xhigh", "max", "ultracode"}
+
+READ_ONLY_FENCE = """# Read-Only Fence
+
+This run is strictly read-only. Do NOT edit, create, delete, stage, commit,
+stash, or push any files in the repository. Put temporary notes or report files
+outside the repository.
+"""
+
+
+def resolve_orca_bin() -> str:
+    return os.environ.get("ORCA_CLI_COMMAND") or "orca"
+
+
+def validate_policy(role: str, agent: str, effort: str | None) -> list[str]:
+    errors: list[str] = []
+    agent_l = agent.lower()
+    if role == "visual" and agent_l == "pi":
+        errors.append("visual work must use a Claude worker, never pi")
+    if agent_l in ("claude", "claude-agent-teams") and effort and effort.lower() in CLAUDE_FORBIDDEN_EFFORTS:
+        errors.append(f"Claude workers cannot use --effort {effort}; max allowed is high (switch model instead)")
+    return errors
+
+
+def compose_spec(role: str, user_spec: str, time_box: int | None) -> str:
+    parts: list[str] = []
+    contract_path = ORCHESTRATOR_CONTRACT if role == "orchestrator" else WORKER_CONTRACT
+    if contract_path.exists():
+        parts.append(contract_path.read_text(encoding="utf-8").strip())
+    if role in ("reviewer", "copywriter"):
+        parts.append(READ_ONLY_FENCE.strip())
+    if role == "copywriter" and UNSLOP_RULES.exists():
+        parts.append(UNSLOP_RULES.read_text(encoding="utf-8").strip())
+    if time_box is not None:
+        parts.append(f"Time box: {time_box} minutes. Stop and report partial findings or BLOCKED if exceeded.")
+    parts.append("# Task Spec\n\n" + user_spec.strip())
+    return "\n\n---\n\n".join(parts) + "\n"
+
+
+def build_orca_command(args: argparse.Namespace, spec_path: str) -> list[str]:
+    cmd = [
+        resolve_orca_bin(),
+        "orchestration",
+        "worker-start",
+        "--spec-file",
+        spec_path,
+        "--worktree",
+        args.worktree,
+        "--agent",
+        args.agent,
+    ]
+    if args.model:
+        cmd += ["--model", args.model]
+    if args.effort:
+        cmd += ["--effort", args.effort]
+    if args.task_title:
+        cmd += ["--task-title", args.task_title]
+    if args.on:
+        cmd += ["--on", args.on]
+    if args.json:
+        cmd += ["--json"]
+    return cmd
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="dispatch-worker",
+        description="Launch a supervised Orca worker with zoz-mode contracts and guardrails.",
+    )
+    parser.add_argument("--role", choices=ROLES, default="worker", help="Worker role (default: worker)")
+    parser.add_argument("--spec-file", required=True, help="Path to the task spec file outside the repo")
+    parser.add_argument("--worktree", default="current", help="Orca worktree selector (default: current)")
+    parser.add_argument("--agent", default="pi", help="Orca agent id (default: pi)")
+    parser.add_argument("--model", default="", help="Model id (optional)")
+    parser.add_argument("--effort", default="", help="Effort level (optional)")
+    parser.add_argument("--task-title", required=True, help="Short task title for Orca")
+    parser.add_argument("--on", default="", help="Paired Orca server name")
+    parser.add_argument("--time-box", type=int, default=None, help="Optional time box in minutes")
+    parser.add_argument("--out-spec", default="", help="Optional path for composed spec file")
+    parser.add_argument("--dry-run", action="store_true", help="Validate and emit composed spec/command without launching")
+    parser.add_argument("--json", action="store_true", help="Pass --json to orca (or emit JSON on --dry-run)")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    errors = validate_policy(args.role, args.agent, args.effort or None)
+    if errors:
+        for err in errors:
+            print(f"dispatch-worker: {err}", file=sys.stderr)
+        return 2
+
+    spec_src = Path(args.spec_file)
+    if not spec_src.exists():
+        print(f"dispatch-worker: spec file not found: {spec_src}", file=sys.stderr)
+        return 2
+
+    composed = compose_spec(args.role, spec_src.read_text(encoding="utf-8"), args.time_box)
+    if args.out_spec:
+        out_path = Path(args.out_spec)
+        out_path.parent.mkdir(parents=True, exist_ok=True)
+        out_path.write_text(composed, encoding="utf-8")
+    else:
+        spec_dir = Path(tempfile.gettempdir()) / "zoz-mode-specs"
+        spec_dir.mkdir(parents=True, exist_ok=True)
+        fd, raw_path = tempfile.mkstemp(prefix=f"{args.role}-", suffix=".md", dir=spec_dir)
+        os.close(fd)
+        out_path = Path(raw_path)
+        out_path.write_text(composed, encoding="utf-8")
+
+    cmd = build_orca_command(args, str(out_path))
+    if args.dry_run:
+        print(json.dumps({"spec_file": str(out_path), "command": cmd, "spec_preview": composed}, indent=2))
+        return 0
+
+    proc = subprocess.run(cmd)
+    return proc.returncode
+
+
+if __name__ == "__main__":
+    sys.exit(main())

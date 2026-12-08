@@ -1,95 +1,191 @@
 # stack
 
-Agent skills for a setup where [Claude Code](https://claude.com/claude-code)
-orchestrates, [Orca](https://github.com/stablyai/orca) runs worktrees and
-workers, and [pi](https://github.com/earendil-works/pi) is a cheap worker on
-other providers' models.
+Opinionated skills and guardrail scripts for multi-agent coding with
+[Claude Code](https://claude.com/claude-code), Antigravity,
+[Orca](https://github.com/stablyai/orca), and
+[pi](https://github.com/earendil-works/pi).
 
-## Skills
+Prose is the weakest way to enforce rules on coding agents. Every repeated rule
+in this repo moves down into a script, a test, or a CI check that fails loud
+when an agent skips it.
 
-| Skill | Say | What it does |
-|---|---|---|
-| `orchestra-mode` | "orchestra mode" | Your personal operating mode for an agent that runs other agents: rules, delegation, settings, and playbooks for an epic. |
-| `full-send` | "full send" | Takes a change to a merged PR with nobody watching: proves it, reviews it, files it, babysits it, merges it. |
-| `full-send-fast` | "full send fast" | Same as `full-send`, but skips loop review and Sentinelle, and takes CI as proof for non-UI changes. |
-| `full-stop` | "full stop" | Same as `full-send`, but stops when the PR is ready for you to merge. |
-| `council` | "council" | Gets review from the models you name, in parallel, and loops until they agree. |
-| `loop-review` | "loop review" | Reviews a change with one model from another family, in a loop until both agents agree. |
-| `file-pr` | "file a PR" | Files a short PR in the repo's own format, leading with the problem. |
-| `takeover` | "take over" | Finishes someone else's PR, branch, or agent thread, and keeps their credit. |
-| `babysit-pr` | "babysit" | Watches a PR through CI and review bots, and fixes the real findings. |
-| `prune-tests` | "prune tests" | Deletes or rewrites tests that guard no behavior, and the production code only they used. |
-| `correct` | "correct" | Makes the mistakes agents repeat in a repo impossible, at the highest level that works, and proves each new check fails on a past mistake. |
-| `reflect` | "reflect" | Mines a session for lessons that will last and routes each to a repo doc or a skill, after you approve. |
-| `modernize` | "modernize" | Rebases an old PR onto a replacement branch and decides if it should still exist. |
-| `leaving-pr-comments` | (automatic) | Formats comments that an agent posts on your behalf. |
-
-Some skills call others. Install the ones they need too:
-
-- `orchestra-mode` uses `correct`, `reflect`, `loop-review`, `file-pr`,
-  `babysit-pr`, and `council`.
-- `full-send` uses `loop-review`, `file-pr`, and `babysit-pr`.
-- `full-send-fast` and `full-stop` use `full-send`.
-- `takeover` uses `modernize`, `file-pr`, `babysit-pr`, and `leaving-pr-comments`.
-- `file-pr`, `babysit-pr`, and `modernize` use `leaving-pr-comments`.
-
-No skill force-pushes. Only `full-send` and `full-send-fast` merge on their
-own; `orchestra-mode` merges only within the repo's own merge rules.
-
-## Install
+## Quick start
 
 ```bash
 git clone https://github.com/EnzoMuhlinghaus/stack ~/dev/stack
 ~/dev/stack/install.sh
 ```
 
-`install.sh` links each skill into `~/.agents/skills/`, which Codex, the
-`skills` CLI and Orca read, and links `~/.claude/skills/<name>` to that
-entry for Claude Code. The Antigravity CLI reads `~/.agents/skills/` too. Each
-machine keeps one copy of the skills, its checkout. Running it again is safe:
-it replaces only its own links, never a real file or folder, and removes links
-to skills that no longer exist.
+`install.sh` symlinks every skill into `~/.agents/skills/` (read by Orca,
+Codex, Antigravity, and the `skills` CLI) and links `~/.claude/skills/<name>`
+to that entry for Claude Code. Re-running it is safe: it updates only its own
+links, leaves real files and folders untouched, and removes links to deleted
+skills.
 
-To pick up updates on their own, pull on a schedule, for example with cron:
+Run the repo's self-check and unit test suite locally (the same command CI runs):
+
+```bash
+./scripts/check-stack
+```
+
+To keep a checkout up to date automatically, add a cron job:
 
 ```cron
 */15 * * * * git -C ~/dev/stack pull --ff-only -q && ~/dev/stack/install.sh >/dev/null
 ```
 
-These skills are for the orchestrating agent. pi workers get self-contained
-task specs instead. If a worker needs a skill, load it for that launch with
-`pi --skill <path>`.
+## How `zoz-mode` (it's me!) works
+
+Talking directly to an agent that spawns dozens of workers buries real human
+decisions inside build logs, test output, and poll ticks. `zoz-mode` separates
+calm human interaction from worker churn across three tiers:
+
+1. **Main Session (low noise).** Where you sit. Approves epic batches, shows
+   only open human items from `scripts/needs-you`, and routes your answers back
+   to waiting orchestrators.
+2. **Orchestrator (high noise, sub-worker of Main).** Spawned via
+   `dispatch-worker --role orchestrator`. Runs the issue loop, reads full worker
+   diffs, drives verification and PR checks, and offloads human-only asks upward
+   with `needs-you add --notify` instead of nagging or stalling.
+3. **Workers (isolated Orca worktrees).** Execute bounded task specs in their
+   own worktrees (or read-only on the active worktree for review and copy) and
+   report back with proof-ladder evidence.
+
+For small, single-context tasks, stay in one session and skip the orchestrator
+layer.
+
+```mermaid
+flowchart TD
+    User["You"] <-->|"batch approval and open asks"| Main["Tier 1: Main Session (Claude Code or Antigravity)"]
+    Main -->|"dispatch-worker --role orchestrator"| Orch["Tier 2: Orchestrator sub-worker (Claude Opus 5.5, high)"]
+    Orch -->|"needs-you add --notify"| Queue["scripts/needs-you (locked human-action queue)"]
+    Queue -->|"needs-you list --open"| Main
+    Main -->|"needs-you resolve --reply"| Orch
+    Orch -->|"dispatch-worker --role worker"| Pi["Tier 3: Coding workers (pi, DeepSeek v4.1 Flash)"]
+    Orch -->|"dispatch-worker --role visual"| Vis["Tier 3: Visual workers (Claude Sonnet or Opus)"]
+    Orch -->|"dispatch-worker --role reviewer / copywriter"| Rev["Tier 3: Read-only specialists (Gemini 4 Neon)"]
+    Orch --> Gates["Guardrails: gh-post, pr-wait, worktree-audit, log.sh, verify-app"]
+```
+
+### Model routing
+
+Default assignments live in [`skills/zoz-mode/SKILL.md`](skills/zoz-mode/SKILL.md).
+Every sub-agent starts through `dispatch-worker`, which injects role contracts
+and enforces hard exit-2 rules before calling `orca orchestration worker-start`:
+
+| Role | Agent and model | Effort | Mechanical guardrail |
+|---|---|---|---|
+| Main Session | Claude Code or Antigravity (`gemini-4-neon`) | `high` | Stays low-noise via `playbooks/main-session.md` |
+| Orchestrator | `claude` (`claude-opus-5-5`) | `high` | `--role orchestrator` injects `orchestrator.md` |
+| Coding worker | `pi` (`opencode-go/deepseek-v4.1-flash`) | `low` / `medium` / `max` | `--role worker` injects `worker.md` |
+| Visual worker | `claude` (`sonnet` screenshots, `opus` design) | `<= high` | Exits `2` on `pi` or Claude effort above `high` (`xhigh`, `max`, `ultracode`) |
+| Loop reviewer | `antigravity` (`gemini-4-neon`) | `high` | `--role reviewer` adds read-only fence |
+| Copywriter | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` adds read-only fence and injects `unslop` |
+
+Escalation when a worker stalls: let it self-verify with a check, raise effort
+one notch, switch to `gemini-4-neon` (`high`, then `xhigh`), then step up to a
+Claude model at `high` or below.
+
+## Structural enforcement
+
+Rules follow a four-level ladder (defined in [`skills/correct/SKILL.md`](skills/correct/SKILL.md)):
+
+1. **Architecture:** one owner per piece of state, one supported path, delete old paths.
+2. **Scripts, types, lint, and CI:** reject invalid states with a non-zero exit code.
+3. **Behavioral tests:** prove every new check fails on a real past mistake.
+4. **Prose:** judgement calls only.
+
+All scripts use Python 3 stdlib or POSIX `sh` with zero third-party runtime
+dependencies:
+
+| Script | Prose rule replaced | Contract |
+|---|---|---|
+| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, worker invariants, effort caps, no `pi` on UI | Injects `worker.md` / `orchestrator.md` / `unslop`; exits `2` on forbidden agent or effort |
+| [`skills/zoz-mode/scripts/needs-you`](skills/zoz-mode/scripts/needs-you) | Buried human asks in orchestrator logs | File-locked JSON queue (`add`, `list`, `resolve`, `clear`) with `--notify` and `--reply` Orca mail |
+| [`skills/leaving-pr-comments/scripts/gh-post`](skills/leaving-pr-comments/scripts/gh-post) | Attribution callout, secret checks, em-dash ban | Exits `2` on `U+2014` or secret patterns; prepends GitHub NOTE callout on comments and replies |
+| [`skills/babysit-pr/scripts/pr-wait`](skills/babysit-pr/scripts/pr-wait) | Manual `gh` polling loops | Single-lock PR watcher backed by unit-tested [`pr_wait_policy.py`](skills/babysit-pr/scripts/pr_wait_policy.py); exits `0` ready, `1` action needed, `2` bad input |
+| [`skills/zoz-mode/scripts/worktree-audit`](skills/zoz-mode/scripts/worktree-audit) | Manual dirty-worktree checks before closing | Read-only classifier (`main`, `safe`, `hold-wip`, `hold-open-pr`), ignoring git-ignored `.env*` files |
+| [`skills/zoz-mode/scripts/log.sh`](skills/zoz-mode/scripts/log.sh) | Hand-formatted unattended decision logs | Append-only 6-column UTC TSV with single-line flattening and formula-injection escaping |
+| [`scripts/check-stack`](scripts/check-stack) | Keeping skills, README, links, and scripts in sync | Validates frontmatter, README table, relative links, em-dash ban, syntax, `install.sh`, and 20 unit tests in CI |
+
+## Common workflows
+
+- **Run a multi-issue epic:** Say `zoz mode` and point at the epic. The Main
+  Session reads every issue and comment (`playbooks/epic-kickoff.md`), gets your
+  approval on the batch, spawns an Opus 5.5 Orchestrator (`playbooks/main-session.md`),
+  and surfaces only open items in `needs-you`.
+- **Ship a single change hands-off:** Say `full send` (full proof, cross-family
+  review, PR, babysit, merge), `full send fast` (skip review and take green CI
+  as proof for non-UI work), or `full stop` (do everything except merge).
+- **Add live app verification to a repo:** Run `/create-verification-skill` once
+  per repository to generate a committed `verify-<app>` skill wired to Orca's
+  browser, `orca emulator`, or CLI, proven end-to-end before handoff. Keep it
+  current with `/maintain-verification-skill`.
+- **Eliminate repeat agent mistakes:** Run `correct` to mine git history and
+  reviews for mistakes that happened twice, enforce each at the highest level
+  that works, and prove the new check catches the old bug. Run `reflect` after
+  a hard session to route durable lessons into repo docs, `stack`, or a backlog.
+
+## Skills
+
+| Skill | Say | What it does |
+|---|---|---|
+| `zoz-mode` | "zoz mode" | Operating mode with Main Session / Orchestrator / Worker noise separation, delegation rules, settings, scripts, and playbooks. |
+| `full-send` | "full send" / "full send fast" / "full stop" | Runs a change end-to-end autonomously: proves it, reviews it, files it, babysits it, and merges it (fast skips review for non-UI; stop leaves PR merge-ready). |
+| `loop-review` | "loop review" | Cross-family adversarial review loop with `git patch-id` rebase persistence and execution-proven mode (proof level 4+). |
+| `file-pr` | "file a PR" | Files a problem-first PR through `gh-post`, with side-by-side Light/Dark screenshot tables and model attribution. |
+| `takeover` | `/takeover` | Takes over or modernizes an existing PR, stale branch, or agent thread (`MODERNIZE` / `REWORK` / `CLOSE` + `git range-diff`) while preserving contributor credit. |
+| `babysit-pr` | "babysit" | Watches a PR through CI and review bots with `pr-wait`, proves each fix, and replies through `gh-post`. |
+| `prune-tests` | `/prune-tests` | Deletes or rewrites tests that guard no behavior, plus production code only they used. |
+| `no-comments` | `/no-comments` | Strips narrative and workaround comments, and encodes constraint comments into types, tests, or lints before deleting them. |
+| `unslop` | `/unslop` | Removes AI writing tells from copy, docs, and PR text; automatically injected into copywriter workers. |
+| `create-verification-skill` | `/create-verification-skill` | Interviews a repo and generates a committed, end-to-end proven `verify-<app>` skill wired to Orca browser, emulator, or CLI. |
+| `maintain-verification-skill` | `/maintain-verification-skill` | Audits a repo's `verify-<app>` skill against source and a serial live pass without editing product code. |
+| `correct` | "correct" | Makes repeated agent mistakes in a repo impossible at the highest level that works, and proves each new check fails on a past mistake. |
+| `reflect` | "reflect" | Mines a session for durable lessons and routes each to a repo doc, a skill, or the backlog after approval. |
+| `leaving-pr-comments` | (automatic) | Formats comments posted on your behalf and routes them through `scripts/gh-post`. |
+
+Skill dependencies:
+
+- `zoz-mode` calls `correct`, `reflect`, `loop-review`, `file-pr`,
+  `babysit-pr`, `no-comments`, `unslop`, `create-verification-skill`, and
+  `maintain-verification-skill`.
+- `full-send` calls `loop-review`, `file-pr`, and `babysit-pr`.
+- `takeover` calls `file-pr`, `babysit-pr`, and `leaving-pr-comments`.
+- `file-pr` and `babysit-pr` call `leaving-pr-comments`.
+
+No skill force-pushes. Only `full-send` (in `full send` and `full send fast`
+modes) merges on its own; `zoz-mode` merges only within the target repo's merge
+rules. Explicit-command skills (`takeover`, `prune-tests`, `no-comments`,
+`unslop`, `create-verification-skill`, `maintain-verification-skill`) set
+`disable-model-invocation: true` to keep idle context lean.
+
+## Make it yours
+
+Fork the repo and edit `## Settings` in [`skills/zoz-mode/SKILL.md`](skills/zoz-mode/SKILL.md)
+to change the default reviewer or models:
+
+```markdown
+Loop reviewer: --agent antigravity --model gemini-4-neon --effort high
+```
+
+Each target repository keeps its own settings, such as review bots, in its
+`AGENTS.md`:
+
+```markdown
+Review bots: gating `my-gating-bot`, advisory `my-advisory-bot`
+```
 
 ## Requirements
 
-- An authenticated [GitHub CLI](https://cli.github.com) (`gh`).
-- `python3` for `babysit-pr`'s `pr-wait` script.
-- `pi` with access to the reviewer models, for `loop-review` and `council`.
-
-## Make them yours
-
-Personal settings live in the `## Settings` section of
-`skills/orchestra-mode/SKILL.md`. Fork this repo and edit them there, so you can
-pull the skills without losing them:
-
-```markdown
-Loop reviewer: --agent antigravity --model gemini-4-neon-high
-```
-
-Add a `Council:` line there when you name council members.
-
-Each repo keeps its own settings, such as its review bots, in its `AGENTS.md`:
-
-```markdown
-Review bots: gating `my-review-bot`, advisory `coderabbit`
-```
+- Authenticated [GitHub CLI](https://cli.github.com) (`gh`).
+- `python3` (3.10+) for the guardrail scripts and test suite.
+- [Orca](https://github.com/stablyai/orca) and [pi](https://github.com/earendil-works/pi)
+  for managed worktrees, orchestrators, and workers.
 
 ## License
 
-[MIT](LICENSE). Originally based on
-[t3dotgg/tstack](https://github.com/t3dotgg/tstack) by Theo Browne.
-`prune-tests` comes from [caldoai/skills](https://github.com/caldoai/skills)
-under its own [MIT license](skills/prune-tests/LICENSE). `correct`, `reflect`,
-and parts of `orchestra-mode` come from the `pstack` plugin in
-[cursor/plugins](https://github.com/cursor/plugins) by Lauren Tan, under its own
-[MIT license](skills/correct/LICENSE).
+[MIT](LICENSE). Parts of this repo are adapted from MIT-licensed work in
+[cursor/plugins](https://github.com/cursor/plugins) (`pstack`),
+[t3dotgg/tstack](https://github.com/t3dotgg/tstack), and
+[caldoai/skills](https://github.com/caldoai/skills).

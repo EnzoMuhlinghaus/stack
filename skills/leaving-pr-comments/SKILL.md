@@ -38,9 +38,17 @@ Write the comment itself in a direct style:
 - Cite the relevant code, behavior, check, or reproduction.
 - Keep it concise and avoid filler, canned thanks, or status narration.
 - Distinguish verified facts from judgment.
-- Never use the em-dash character. Use a comma, colon, parentheses, or a new
-  sentence.
 
-Preview the final Markdown before posting so quoting and blank lines render as
-shown. After posting, verify that GitHub returned the comment or review URL.
-Resolve a review thread only after its response was posted successfully.
+Post comments and review replies through `scripts/gh-post` in this skill's
+directory (`~/.agents/skills/leaving-pr-comments/scripts/gh-post`), which
+auto-prepends the NOTE callout, scans for secrets, and exits 2 on any em-dash:
+
+```bash
+~/.agents/skills/leaving-pr-comments/scripts/gh-post pr-comment <pr> \
+  --model "<model>" --user "<user>" --body-file <tmp>/reply.md
+```
+
+Use `issue-comment` for issue threads and `review-reply --repo owner/name
+--comment-id <id>` for inline review threads. After posting, verify that GitHub
+returned the comment or review URL. Resolve a review thread only after its
+response was posted successfully.

@@ -16,7 +16,9 @@ of scope creep and don't be scared to push back.
 
 Read the `Loop reviewer:` line from the repo's `AGENTS.md`
 first, since it is the more specific setting, then from `## Settings` in the
-`orchestra-mode` skill (`~/.agents/skills/orchestra-mode/SKILL.md`). A line looks like `Loop reviewer: opencode-go/gpt-6-luna`. Use the
+`zoz-mode` skill (`~/.agents/skills/zoz-mode/SKILL.md`). A line looks like
+`Loop reviewer: --agent antigravity --model gemini-4-neon --effort high` or a
+bare `<provider>/<model>` id for `pi`. Use the
 one the user names in the request first, then that setting. If neither names
 one, ask. Do not pick a model yourself, and do not substitute when the named
 one fails.
@@ -55,22 +57,30 @@ Use one diff command all rounds. State intent and out-of-scope in 1-2
 sentences. Run covering checks. Do not send code this change breaks. Note
 missing or pre-failing checks in the brief.
 
+Before starting a fresh round after a rebase, compare `git diff <base> | git
+patch-id --stable` against the approved patch-id. If the patch-id is identical,
+approval carries over without another review round.
+
 ## 2. Start the reviewer
 
 Save the diff to a file outside the worktree
 (`git diff <base> [-- <paths>] > <tmp>/review.diff`, plus untracked files).
 
-Run every round as one supervised Orca worker, never by calling an agent CLI
-yourself. The reviewer setting names the reviewer as an Orca agent and model,
-for example `Loop reviewer: --agent antigravity --model gemini-4-neon-high`.
-A bare `<provider/id>` names a pi model (`--agent pi --model <provider/id>
---effort high`). Put the brief in a spec file and start the worker in the same
-worktree, since a read-only worker can share it:
+Run every round as one supervised Orca worker through
+`~/.agents/skills/zoz-mode/scripts/dispatch-worker --role reviewer`, never by
+calling an agent CLI yourself. The reviewer setting names the reviewer as an
+Orca agent, model, and effort, for example `Loop reviewer: --agent antigravity
+--model gemini-4-neon --effort high`. A bare `<provider/id>` names a pi model
+(`--agent pi --model <provider/id> --effort high`). Put the brief in a spec file
+and start the worker in the same worktree, since a read-only worker can share
+it:
 
 ```bash
-orca orchestration worker-start --spec-file <tmp>/review-brief.md \
+~/.agents/skills/zoz-mode/scripts/dispatch-worker \
+  --role reviewer \
+  --spec-file <tmp>/review-brief.md \
   --worktree current --agent <agent> --model <model> [--effort <level>] \
-  --task-title "Loop review round <n>"
+  --task-title "Loop review round <n>" --time-box 15
 ```
 
 End your turn and let Orca wake you with the worker's `worker_done`: its
@@ -96,6 +106,9 @@ perf, extra compat: nits.
 blocker = intended case wrong. should = real bug callers will hit, in intent. nit = rest.
 Every finding states its proof level: 1 said so, 2 line cited, 3 failure
 walked, 4 ran it, 5 reproduced in the app. A finding below 2 is a nit.
+(In execution-proven mode, requested by the user or for bug hunts on security,
+auth, money, or concurrency paths: every blocker or should must reach proof
+level 4+ by running real code or a reproduction command; drop unrun claims.)
 Report the whole review in worker_done, not in chat and not as a short
 summary (use --body-file with a file outside the repo), with outcome
 succeeded even when the verdict is CHANGES:
@@ -132,8 +145,9 @@ changed code only. Mark each old id `resolved` or `still open: <reason>`.
 
 ## 5. Stop and ship
 
-Agreed: APPROVE on the current behavior diff, no blocker or should open,
-no concern of your own. Stuck: an item stays disputed after two replies,
+Agreed: APPROVE on the current behavior diff (record `git diff <base> | git
+patch-id --stable` so a clean rebase later keeps this approval), no blocker or
+should open, no concern of your own. Stuck: an item stays disputed after two replies,
 or budget ends. Show both sides in 2-3 lines each. The user decides.
 Budget end is not approval.
 

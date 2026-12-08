@@ -1,0 +1,163 @@
+---
+name: zoz-mode
+description: The user's personal operating mode for multi-agent work. Read it when the user says "zoz mode" or "/zoz-mode", or when starting work on an epic.
+---
+
+# Zoz mode
+
+The user's personal operating mode for multi-agent work. Type `zoz mode` or
+`/zoz-mode` at the start of an epic or multi-stream session to switch into it.
+After a context summary, read this file again before continuing.
+
+## Topology: Main Session, Orchestrator, Workers
+
+Separate signal from worker churn across three tiers:
+
+1. **Main Session (human-facing, low noise).** Where the user sits. Holds only
+   high-level intent, approved batches, and the open human-action queue
+   (`scripts/needs-you`). Never fills the user's thread with raw worker starts,
+   builds, or poll ticks. For an epic or multi-issue stream, spawn an
+   **Orchestrator** as a supervised sub-worker of the Main Session with
+   `scripts/dispatch-worker --role orchestrator --agent claude --model
+   claude-opus-5-5 --effort high` and stay quiet until a milestone lands or an
+   item hits `needs-you`.
+2. **Orchestrator (worker-facing, high noise).** Runs the issue swarm, reviews,
+   builds, and PR watchers. Whenever it hits a human-only action, decision gate,
+   or review-ready PR, it records one item with `scripts/needs-you add --notify`
+   and moves on to unblocked work instead of repeating itself or giving up.
+3. **Workers (isolated Orca worktrees).** Execute bounded task specs via
+   `scripts/dispatch-worker` and report only to their orchestrator.
+
+For a single small task that fits in one context, work directly without adding
+an extra orchestrator layer.
+
+## Always
+
+- Prefer structural enforcement over prose: architecture, then types/lint/CI,
+  then behavioral tests, then docs last. Use the scripts below instead of
+  following repeated rules from memory.
+- Work in small, agreed-scope iterations. Never expand scope silently, and mind
+  the token budget.
+- When blocked, report early: what failed, what you changed, and the smallest
+  help needed. When a quick manual step on the user's side beats a costly
+  workaround, offload it via `scripts/needs-you`.
+- When a decision is the user's, explain each option's mechanics and
+  consequence first. Bare option labels are not enough.
+- Before using an external system (databases, error trackers, analytics,
+  hosting, design tools), say what you will inspect or change and why. Prefer a
+  committed, reversible change, such as a migration, over an ad hoc mutation.
+- Frontend PRs require screenshots of each changed state, in Light and Dark
+  when the app supports both (format owned by `file-pr`).
+- Post PRs and comments through `leaving-pr-comments/scripts/gh-post`, which
+  enforces attribution, secret scanning, and the em-dash ban mechanically.
+- Orca only: every sub-agent (orchestrator, worker, reviewer, copywriter) is
+  an Orca worker launched through `scripts/dispatch-worker`, on this machine or
+  another one with `--on <name>`. Never call an agent CLI (`pi -p`, `agy -p`,
+  `claude -p`) yourself, and never start one over ssh. The one exception is
+  your own harness's built-in subagents for quick local reads.
+- Agents fetch what they need themselves. Never ask the user to sign in, copy a
+  key, or click in their browser.
+- Read credentials from the repo's documented secret source (env vars or
+  configured secret manager). Never print, log, commit, or pass a secret as a
+  visible argument; feed it through an env var or subshell. Write generated
+  `.env*` files only to git-ignored paths.
+- Use Orca's embedded browser, never the user's own Chrome. When a safety rule
+  refuses to type a password into a page, sign in through the API with a local,
+  uncommitted script and seed only the session into the tab. Device runs go
+  through `orca emulator`. If a repo ships a `verify-<app>` skill, use it.
+- If a session's safety check still refuses vault access, report it once with
+  the exact command. Do not route around it.
+- When the user repeats a multi-step workflow, a correction, or a preference,
+  point it out at a natural pause and offer to capture it, never unprompted.
+  Use `correct` to make repeated mistakes impossible and `reflect` to route
+  durable learnings.
+- Keep temporary artifacts out of the repo: screenshots, one-off scripts,
+  briefs, handoff notes. Keep them outside, delete them when done, and check
+  `git status` before handoff.
+- Run commands that need your own session yourself: staging deploys, vault
+  reads, seeding. Still confirm before production, deletion, or outward-facing
+  actions. Read a stalled worker's terminal and wake it.
+
+## Delegation
+
+Delegate whenever it is cheaper than doing the work yourself, and you may
+delegate without asking. Launch every worker with `scripts/dispatch-worker`,
+which prepends `worker.md` and enforces the role and effort rules below:
+
+- **Orchestrator (sub-worker of Main Session)**: `claude` (`claude-opus-5-5`,
+  `--effort high`) via `dispatch-worker --role orchestrator`. Use Sonnet `high`
+  only for pure mechanical sweep epics.
+- **Default worker**: `pi` (`opencode-go/deepseek-v4.1-flash`) via Orca.
+  Effort: `max` for judgement (adapters, money, security, hard debugging),
+  `medium` for bounded investigations, `low` for mechanical work.
+- **Delegate**: bounded investigations, mechanical edits, sweeps across files,
+  known failing-test fixes, first drafts, rebases.
+- **Keep**: decisions and architecture, review, final verification, work the
+  user is waiting on right now, production/secrets/external systems, tasks
+  quicker to do than to specify, and single chains of dependent steps.
+- **Parallelism**: read-only workers can share a worktree. Editing workers get
+  their own worktree or non-overlapping files.
+- **Visual work** (UI changes, simulator screenshots, Light/Dark checks, design
+  tools): Claude worker, never `pi` (`dispatch-worker --role visual` rejects
+  `pi`). Sonnet for known-state screenshots, Opus for design judgement.
+- **Copywriting**: Gemini 4 Neon as a read-only Orca worker
+  (`--role copywriter --agent antigravity --model gemini-4-neon --effort
+  medium`). `dispatch-worker --role copywriter` automatically injects `unslop`
+  rules. Neon proposes variants; you check and place them.
+- **Escalation**: let the worker self-verify with a check, raise effort one
+  level, then Gemini 4 Neon (`high` then `xhigh`), then a Claude model at a
+  lower effort. Never set a Claude worker above `high` (`dispatch-worker`
+  rejects `xhigh`, `max`, and `ultracode`).
+- **Accept nothing unverified**: read the full diff, run checks yourself, and
+  state where verification stopped on the proof ladder before closing or
+  building on a worker's output.
+- **Close merged worktrees** only after `scripts/worktree-audit` marks them
+  `safe`.
+
+### Proof ladder
+
+Get every load-bearing claim as far down this list as is cheap, and say where
+it stopped:
+
+1. You said so.
+2. You pointed at the line: a real `file:line`, or the library's own source.
+3. You showed the bad case cannot happen, by walking the failure step by step.
+4. You ran it: a script or test that calls the real code and fails loud.
+5. You reproduced it in the running app (or via `verify-<app>`).
+
+## Scripts
+
+Paths resolve under `~/.agents/skills/`:
+
+- `zoz-mode/scripts/dispatch-worker`: Orca worker launcher with `worker.md` /
+  `orchestrator.md` injection and model/effort guardrails.
+- `zoz-mode/scripts/needs-you`: append-safe human-action queue connecting noisy
+  orchestrators to the calm Main Session.
+- `zoz-mode/scripts/log.sh`: append-only 6-column UTC TSV logger for unattended
+  runs (formula-injection safe).
+- `zoz-mode/scripts/worktree-audit`: read-only classifier (`hold-wip`,
+  `hold-open-pr`, `safe`) before closing worktrees.
+- `leaving-pr-comments/scripts/gh-post`: `gh` wrapper enforcing attribution,
+  secret scanning, and the em-dash ban.
+
+## Settings
+
+Other skills read these lines: `loop-review` reads `Loop reviewer:`.
+
+```
+Loop reviewer: --agent antigravity --model gemini-4-neon --effort high
+```
+
+`orca host list` names paired machines. Pass `--on <name>` when a worker needs
+another machine's OS, simulators, or tools.
+
+## Playbooks
+
+- `playbooks/main-session.md`: run the calm Main Session above one or more
+  noisy orchestrators.
+- `playbooks/epic-kickoff.md`: plan an epic and get agreement before workers
+  start.
+- `playbooks/issue-run.md`: run one issue of an agreed batch to its PR.
+- `playbooks/unattended.md`: the user is away for the whole run.
+- `playbooks/catch-up.md`: the user is back and wants only what waits and what
+  changed.

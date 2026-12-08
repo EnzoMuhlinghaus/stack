@@ -1,0 +1,263 @@
+#!/usr/bin/env python3
+"""gh-post: guardrailed GitHub CLI wrapper for PRs and comments.
+
+Enforces three rules mechanically before calling `gh`:
+  1. Em-dash ban: rejects U+2014 in title or body (exit 2).
+  2. Secret scan: rejects common token/key patterns without printing secrets (exit 2).
+  3. Attribution callout: prepends the leaving-pr-comments GitHub NOTE callout
+     for comments and review replies (never for PR descriptions).
+"""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import re
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Sequence
+
+EM_DASH = "\u2014"
+
+SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
+    ("GitHub classic token", re.compile(r"\bgh[pousr]_[A-Za-z0-9]{20,}\b")),
+    ("GitHub fine-grained token", re.compile(r"\bgithub_pat_[A-Za-z0-9_]{20,}\b")),
+    ("Anthropic/OpenAI API key", re.compile(r"\bsk-(?:ant-|proj-)?[A-Za-z0-9_-]{20,}\b")),
+    ("AWS access key ID", re.compile(r"\bAKIA[0-9A-Z]{16}\b")),
+    ("1Password service account token", re.compile(r"\bops_[A-Za-z0-9_-]{20,}\b")),
+    ("Private key block", re.compile(r"-----BEGIN [A-Z0-9 ]*PRIVATE KEY-----")),
+    ("Slack token", re.compile(r"\bxox[baprs]-[A-Za-z0-9-]{10,}\b")),
+    ("Bearer token", re.compile(r"\bBearer\s+[A-Za-z0-9._-]{24,}\b")),
+)
+
+NOTE_HEADER_RE = re.compile(r"^>\s*\[!NOTE\]\s*\n>\s*\U0001f916\s*\*\*", re.MULTILINE)
+
+
+def find_em_dashes(text: str, label: str) -> list[str]:
+    errors: list[str] = []
+    for lineno, line in enumerate(text.splitlines(), start=1):
+        col = line.find(EM_DASH)
+        if col != -1:
+            errors.append(f"{label}:{lineno}:{col + 1}: em-dash (U+2014) is forbidden")
+    return errors
+
+
+def find_secrets(text: str, label: str) -> list[str]:
+    errors: list[str] = []
+    for name, pattern in SECRET_PATTERNS:
+        if pattern.search(text):
+            errors.append(f"{label}: matched secret pattern ({name})")
+    return errors
+
+
+def validate_text(text: str, label: str = "body") -> list[str]:
+    return [*find_em_dashes(text, label), *find_secrets(text, label)]
+
+
+def format_comment_body(
+    body: str,
+    model: str | None,
+    user: str | None,
+    *,
+    raw: bool = False,
+) -> str:
+    clean = body.strip()
+    if raw or NOTE_HEADER_RE.match(clean):
+        return clean + "\n"
+    if not model or not user:
+        raise ValueError("comments require --model and --user (or explicit --no-attribution)")
+    header = f"> [!NOTE]\n> \U0001f916 **{model.strip()} responding on behalf of {user.strip()}**"
+    return f"{header}\n\n{clean}\n"
+
+
+def read_body(body: str | None, body_file: str | None) -> str:
+    if body is not None and body_file is not None:
+        raise ValueError("pass either --body or --body-file, not both")
+    if body_file is not None:
+        if body_file == "-":
+            return sys.stdin.read()
+        return Path(body_file).read_text(encoding="utf-8")
+    if body is not None:
+        return body
+    raise ValueError("missing --body or --body-file")
+
+
+def run_gh_with_body_file(cmd: list[str], body: str, *, dry_run: bool, body_flag: str = "--body-file") -> int:
+    if dry_run:
+        payload = {"command": [*cmd, body_flag, "<body-file>"], "body": body}
+        print(json.dumps(payload, indent=2))
+        return 0
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as fh:
+        fh.write(body)
+        tmp_path = fh.name
+    try:
+        full_cmd = [*cmd, body_flag, tmp_path]
+        proc = subprocess.run(full_cmd)
+        return proc.returncode
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(
+        prog="gh-post",
+        description="Post GitHub PRs and comments with em-dash, secret, and attribution guardrails.",
+    )
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    def add_body_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--body", help="Markdown body text")
+        p.add_argument("--body-file", help="Path to Markdown body file (or '-' for stdin)")
+        p.add_argument("--dry-run", action="store_true", help="Validate and print payload without calling gh")
+
+    def add_attr_args(p: argparse.ArgumentParser) -> None:
+        p.add_argument("--model", help="Verified public model or harness name")
+        p.add_argument("--user", help="User name or GitHub login")
+        p.add_argument("--no-attribution", action="store_true", help="Skip the NOTE callout (only when user requested verbatim)")
+
+    p_check = sub.add_parser("check", help="Validate title/body without calling gh")
+    p_check.add_argument("--title", default="", help="Optional PR or issue title")
+    p_check.add_argument("--body", help="Markdown body text")
+    p_check.add_argument("--body-file", help="Path to Markdown body file (or '-' for stdin)")
+
+    p_create = sub.add_parser("pr-create", help="Create a PR with validated title and body")
+    p_create.add_argument("--title", required=True)
+    p_create.add_argument("--base", help="Base branch")
+    p_create.add_argument("--head", help="Head branch")
+    p_create.add_argument("--repo", help="owner/name")
+    p_create.add_argument("--draft", action="store_true")
+    add_body_args(p_create)
+
+    p_edit = sub.add_parser("pr-edit", help="Edit a PR title and/or body")
+    p_edit.add_argument("pr", help="PR number or URL")
+    p_edit.add_argument("--title", help="New PR title")
+    p_edit.add_argument("--repo", help="owner/name")
+    add_body_args(p_edit)
+
+    p_prc = sub.add_parser("pr-comment", help="Post an attributed PR comment")
+    p_prc.add_argument("pr", help="PR number or URL")
+    p_prc.add_argument("--repo", help="owner/name")
+    add_attr_args(p_prc)
+    add_body_args(p_prc)
+
+    p_isc = sub.add_parser("issue-comment", help="Post an attributed issue comment")
+    p_isc.add_argument("issue", help="Issue number or URL")
+    p_isc.add_argument("--repo", help="owner/name")
+    add_attr_args(p_isc)
+    add_body_args(p_isc)
+
+    p_rep = sub.add_parser("review-reply", help="Reply to a PR review comment thread via REST")
+    p_rep.add_argument("pr", help="PR number")
+    p_rep.add_argument("--comment-id", required=True, help="Numeric review comment ID to reply to")
+    p_rep.add_argument("--repo", required=True, help="owner/name")
+    add_attr_args(p_rep)
+    add_body_args(p_rep)
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "check":
+        errors: list[str] = []
+        if args.title:
+            errors.extend(validate_text(args.title, "title"))
+        if args.body is not None or args.body_file is not None:
+            body = read_body(args.body, args.body_file)
+            errors.extend(validate_text(body, "body"))
+        if errors:
+            for err in errors:
+                print(f"gh-post: {err}", file=sys.stderr)
+            return 2
+        print("gh-post: ok")
+        return 0
+
+    try:
+        raw_body = read_body(args.body, args.body_file)
+    except (ValueError, OSError) as exc:
+        print(f"gh-post: {exc}", file=sys.stderr)
+        return 2
+
+    errors = validate_text(raw_body, "body")
+    title = getattr(args, "title", None)
+    if title:
+        errors.extend(validate_text(title, "title"))
+    if errors:
+        for err in errors:
+            print(f"gh-post: {err}", file=sys.stderr)
+        return 2
+
+    if args.command == "pr-create":
+        cmd = ["gh", "pr", "create", "--title", args.title]
+        if args.base:
+            cmd += ["--base", args.base]
+        if args.head:
+            cmd += ["--head", args.head]
+        if args.repo:
+            cmd += ["-R", args.repo]
+        if args.draft:
+            cmd += ["--draft"]
+        return run_gh_with_body_file(cmd, raw_body.rstrip() + "\n", dry_run=args.dry_run)
+
+    if args.command == "pr-edit":
+        cmd = ["gh", "pr", "edit", str(args.pr)]
+        if args.title:
+            cmd += ["--title", args.title]
+        if args.repo:
+            cmd += ["-R", args.repo]
+        return run_gh_with_body_file(cmd, raw_body.rstrip() + "\n", dry_run=args.dry_run)
+
+    try:
+        formatted = format_comment_body(raw_body, args.model, args.user, raw=args.no_attribution)
+    except ValueError as exc:
+        print(f"gh-post: {exc}", file=sys.stderr)
+        return 2
+
+    post_errors = validate_text(formatted, "body")
+    if post_errors:
+        for err in post_errors:
+            print(f"gh-post: {err}", file=sys.stderr)
+        return 2
+
+    if args.command == "pr-comment":
+        cmd = ["gh", "pr", "comment", str(args.pr)]
+        if args.repo:
+            cmd += ["-R", args.repo]
+        return run_gh_with_body_file(cmd, formatted, dry_run=args.dry_run)
+
+    if args.command == "issue-comment":
+        cmd = ["gh", "issue", "comment", str(args.issue)]
+        if args.repo:
+            cmd += ["-R", args.repo]
+        return run_gh_with_body_file(cmd, formatted, dry_run=args.dry_run)
+
+    if args.command == "review-reply":
+        endpoint = f"repos/{args.repo}/pulls/{args.pr}/comments/{args.comment_id}/replies"
+        if args.dry_run:
+            print(json.dumps({"command": ["gh", "api", endpoint, "-X", "POST", "-F", "body=@<body-file>"], "body": formatted}, indent=2))
+            return 0
+        with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as fh:
+            fh.write(formatted)
+            tmp_path = fh.name
+        try:
+            proc = subprocess.run(["gh", "api", endpoint, "-X", "POST", "-F", f"body=@{tmp_path}"])
+            return proc.returncode
+        finally:
+            try:
+                os.unlink(tmp_path)
+            except OSError:
+                pass
+
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

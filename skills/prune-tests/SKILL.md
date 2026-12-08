@@ -2,6 +2,7 @@
 name: prune-tests
 description: Prune tests that guard no behavior. Use when the user asks to prune, trim, or clean up tests.
 argument-hint: "[optional path]"
+disable-model-invocation: true
 ---
 
 Prune every test that guards no behavior.

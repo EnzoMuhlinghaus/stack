@@ -5,8 +5,11 @@ happened, in plain words.
 
 ## Open with what waits
 
-First sentence: what waits on the user, or that nothing does. If nothing
-happened and nothing waits, say that and stop.
+Run `~/.agents/skills/zoz-mode/scripts/needs-you list --open` first so no
+offloaded orchestrator ask is missed.
+
+First sentence: what waits on the user, or that nothing does (`all clear`). If
+nothing happened and nothing waits, say that and stop.
 
 ## What happened, under 100 words
 
@@ -18,7 +21,7 @@ Leave out anything the open calls already say.
 
 ## Then each call
 
-For each item only the user can decide, give:
+For each open item in `needs-you` (or any call only the user can decide), give:
 
 - **The call**: what to pick, such as merge, approve, or choose an option.
 - **Your pick**: what you would do, and anything that must happen first or

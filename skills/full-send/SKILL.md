@@ -1,134 +1,93 @@
 ---
 name: full-send
-description: Trigger this if the user says 'full send'.
+description: Trigger when the user says 'full send', 'full send fast', or 'full stop'. Runs a change end-to-end autonomously through proof, review, PR, CI, and (unless 'full stop') merge.
 ---
 
 # Full Send
 
-If the user triggered this, it's because they are not watching this thread, and
-they want you to complete the work end-to-end autonomously. Your updates and
-your final message go unread until long after you stop. You own the work from
-its current state to a merged PR.
+The user is not watching this thread and wants you to carry the work end-to-end
+autonomously. Your updates go unread until long after you stop. Do not assume
+this grant unless the user explicitly says `full send`, `full send fast`, or
+`full stop`.
 
-If the user did not explicitly request "full send" in some clear way, do not
-assume full autonomy. If they did, everything below applies.
+## Modes
 
-The user grants you permission to:
+| Trigger | Loop review | Proof | Merge |
+|---|---|---|---|
+| **full send** (default) | Yes (`loop-review`) | Full Proof below | Merges once merge gate passes |
+| **full send fast** | Skip (self-review diff once) | Green CI is enough for logic, config, and docs; UI/runtime changes still need full Proof; watch with `pr-wait --until green` unless repo `AGENTS.md` requires a gating bot | Merges once merge gate passes |
+| **full stop** | Yes (`loop-review`) | Full Proof below | **Never merges.** Disable auto-merge and remove from merge queue before pushing; stop open and merge-ready |
 
-- Merge the PR once the merge gate passes.
-- Use the test methods that Proof needs, without asking first.
-
-It does not grant a force-push. To update a branch, follow `babysit-pr`:
+None of these modes grant a force-push. To update a branch, follow `babysit-pr`:
 rebase onto a new branch and open a replacement PR.
 
 ## Testing permission
 
-A "full send" request is the permission. If a project file or other
-instruction says to ask before a test method, or to leave testing to the
-user, this request replaces that rule for this task.
-
-That includes ask-first rules for computer use, browser automation,
-simulators and devices, running the app or a dev server, screenshots, and
-visual checks. Use the method that gives direct proof. List it in the
-report.
-
-Rules about how to test still apply. Follow rules that name the correct
-command, fixture, or check. This permission only removes the ask-first or
-leave-it-to-the-user step. If a preferred method cannot prove the change,
-use a gated method under this permission.
-
-It covers only the tests needed for this task. It does not add permission
-for the steps under "Asking the user", such as production changes or data
-deletion. It also does not bypass a harness or system approval prompt if
-one appears.
+Any of the three triggers grants permission for the test methods Proof needs,
+overriding ask-first or leave-it-to-the-user rules (browser automation,
+simulators, running the app, screenshots, visual checks). Rules naming specific
+commands or fixtures still apply. This grant does not cover production changes,
+data deletion, or bypassing a harness approval prompt.
 
 ## Steps
 
-1. **Finish the change.** Complete the goal from the user's request with the
-   smallest change that works. Fix the case that happened, not every case
-   that could. If you are on the default branch, create a branch first.
-   Plan the change, then delegate per the user's instructions: bounded edits
-   and sweeps to cheap workers, visual checks to Claude workers. Keep
-   decisions, review, and final verification yourself, and verify every
-   worker's diff before you build on it.
-2. **Prove it.** Get proof for every change you made. See "Proof".
-3. **Get feedback.** Use the `loop-review` skill to verify changes.
-4. **File the PR** with the `file-pr` skill. Rebase onto the latest default
-   branch first. Put how you proved the change where the repo's PR format
-   asks for it, or in one short line when it has no such section.
-5. **Babysit the PR** with the `babysit-pr` skill. Fix real findings and CI
-   failures. Get proof for each fix before you push it.
-6. **Merge** when the merge gate passes.
-7. **Report** in your final message: the PR link, the merge commit, your proof,
-   and each decision you made for the user.
+1. **Finish the change.** Complete the goal with the smallest change that
+   works. If on the default branch, create a branch first. Delegate bounded
+   edits to cheap workers (`zoz-mode/scripts/dispatch-worker`) and visual checks
+   to Claude workers. Keep decisions, review, and final verification yourself.
+2. **Prove it.** Get proof matching the selected mode (see Proof).
+3. **Get feedback.** Run `loop-review` (skipped in `full send fast`).
+4. **File the PR** with `file-pr` (using `gh-post`). Rebase onto the latest
+   default branch first. Put how you proved the change in the PR description.
+5. **Babysit the PR** with `babysit-pr` (`pr-wait`). Fix real findings and CI
+   failures, proving each fix before pushing.
+6. **Merge or stop.**
+   - In `full send` / `full send fast`: merge once the merge gate passes.
+   - In `full stop`: verify the live PR is open, not a draft, and not queued for
+     auto-merge, then hand off ready-to-merge.
+7. **Report** in your final message: the mode used, PR link, merge commit (or
+   final head and open/unmerged confirmation for `full stop`), your proof,
+   review outcome, and decisions made.
 
-Stay active from step 1 to step 7. If you end your turn while checks or bots are
-pending, the work stops, because nobody will prompt you again. Wait with the
-watcher from `babysit-pr`, so something wakes you when the PR changes.
+Stay active from step 1 to step 7 using `pr-wait` so events wake you rather than
+stopping while checks are pending.
 
 ## Proof
 
-Proof is evidence you observed yourself in this session: command output, a
-reproduction, a screenshot. Use the most direct proof the change allows:
+Proof is evidence you observed yourself in this session:
 
-- Reproduce the original failure, apply the fix, then watch the same
-  reproduction pass.
-- Run the checks that the repo's CI runs (typecheck, lint, tests).
-- Add one focused test that fails without the fix, when the behavior has none
-  and the repo has a test setup.
-- For UI and runtime behavior, run the app and look at the change. Green mocked
-  tests do not prove that the user experience works. Attach screenshots to the
-  PR when they help and you have a way to upload them.
+- Reproduce the original failure, apply the fix, then watch it pass.
+- Run the repo's CI checks (typecheck, lint, tests).
+- Add one focused test that fails without the fix when the behavior has none.
+- For UI and runtime behavior, run the app and inspect the change (use the
+  repo's `verify-<app>` skill when present). Follow `file-pr` for screenshots.
 
-Never present a check you did not observe as verified. In checklists, tick
-only the boxes you observed.
-
-When you cannot find a way to prove a change, you do not have full confidence.
-Ask the user.
+Never mark a check verified without observing it. If you cannot prove a change,
+ask the user.
 
 ## Merge gate
 
-Full confidence means all of these are true on the latest commit:
+All of these must hold on the latest commit:
 
-- Your proof covers every change in the diff.
+- Proof covers every change in the diff.
 - Required checks are green.
-- Review bots have finished, and each finding is fixed or dismissed with a
-  written reason.
+- Review bots finished and every finding is fixed or dismissed with a reason.
 - No human review still requests changes.
-- The branch is up to date with the default branch, and GitHub reports it as
-  mergeable.
+- Branch is up to date with base and mergeable.
 
-Merge with the method the repo uses. Check the allowed methods and recent merged
-PRs. If the repo uses a merge queue or auto-merge, stay until GitHub reports the
-PR as merged. Merge through branch protection as configured. Never use `--admin`
-or other bypasses. You can ignore automated reviews that request "needs human
-review" if you have high confidence in your changes.
+Merge with the repo's configured method through branch protection (never
+`--admin` or bypasses). If auto-merge or a merge queue is used, wait until
+GitHub reports merged.
 
 ## Asking the user
 
-A question in a normal message goes unseen, and the thread looks done. To ask
-the user something, use the harness's question tool so the thread shows that
-it is waiting: `AskUserQuestion` in Claude Code,
-or the question tool your harness has. Explain each option's mechanics and
-consequence in plain terms, not just a label. Put all the context in the question:
-the PR link, what blocks you, and the options with your recommendation first.
+Ask only when you cannot continue alone: unprovable change, unfixable merge
+gate, action outside the grant (production, data deletion, closing a PR,
+force-push, external system mutation), ambiguous goal, or superseded PR.
 
-Ask only when you cannot continue alone:
-
-- You cannot prove the change.
-- The merge gate cannot pass, and you cannot fix that yourself.
-- The next step is outside the grant above: deleting data, touching production
-  or anything that reaches users (a deploy, an over-the-air update), changing
-  things outside the repo, closing a PR, or force-pushing.
-- The next step changes an external system (a database, error tracking,
-  analytics, hosting). Say what you will change and why, and prefer a committed,
-  reversible change such as a migration.
-- The goal is ambiguous in a way that changes the result.
-- Another PR makes this one obsolete.
-
-Decide everything else yourself with sensible defaults, and list those decisions
-in the report.
-
-If no question tool is available, or the tool returns no answer, take the safe
-path: leave the PR open and unmerged, and start your final message with the
-question.
+Use the harness question tool with full context (PR link, blocker, options with
+mechanics and consequences, recommendation first). If running as an Orchestrator
+under `zoz-mode`, offload the call with
+`~/.agents/skills/zoz-mode/scripts/needs-you add --notify` so the Main Session
+surfaces it without worker noise. Otherwise take the safe path: leave the PR
+open and unmerged, and lead your final message with the question.

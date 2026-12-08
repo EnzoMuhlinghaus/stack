@@ -21,8 +21,8 @@ workers start.
 
 For each issue, decide:
 
-- **Worker**: pi with an effort level, `low` for mechanical work, `medium` for
-  bounded investigation, `max` for judgement, money, or security. Visual work
+- **Worker**: `pi` with an effort level (`low` for mechanical work, `medium` for
+  bounded investigation, `max` for judgement, money, or security). Visual work
   goes to a Claude worker: Sonnet to capture and check screenshots, Opus for
   design judgement.
 - **Loop review**: yes when the change touches money, security, or state, or
@@ -34,9 +34,13 @@ For each issue, decide:
 ## Present the batch and wait
 
 Show the user the batch in one message: each issue with its number and title,
-its worker and effort, whether it gets loop review, who merges it, and what it depends on. Name
-the riskiest issue and why.
+its worker and effort, whether it gets loop review, who merges it, and what it
+depends on. Name the riskiest issue and why.
 
-Then wait for agreement. Do not start a worker, open a branch, or file anything
-before the user agrees. When the user changes the order or a worker, show the
-updated batch and wait again.
+Then wait for agreement. Do not start an orchestrator, start a worker, open a
+branch, or file anything before the user agrees. When the user changes the order
+or a worker, show the updated batch and wait again.
+
+Once agreed, hand the batch to a dedicated Orchestrator via
+`playbooks/main-session.md` so the Main Session stays quiet while the batch
+runs.

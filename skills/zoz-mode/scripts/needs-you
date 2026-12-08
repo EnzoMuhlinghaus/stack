@@ -1,0 +1,288 @@
+#!/usr/bin/env python3
+"""needs-you: low-noise human-action queue between Orchestrators and Main Session.
+
+Orchestrators push one item when they need a human action, decision, or review,
+optionally sending a single Orca mail upward to the Main Session, then move on.
+The Main Session lists open items cleanly and routes answers back when resolved.
+"""
+
+from __future__ import annotations
+
+import argparse
+import datetime as dt
+import fcntl
+import json
+import os
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+from typing import Any, Sequence
+
+DEFAULT_FILE = Path.home() / ".local" / "state" / "zoz-mode" / "needs-you.json"
+KINDS = ("action", "decision", "review")
+RISK_ORDER = {"high": 0, "medium": 1, "low": 2, "": 3}
+
+
+def utc_now() -> str:
+    return dt.datetime.now(dt.timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+
+
+def one_line(value: str) -> str:
+    return " ".join((value or "").split())
+
+
+def resolve_orca_bin() -> str:
+    return os.environ.get("ORCA_CLI_COMMAND") or "orca"
+
+
+def load_store(path: Path) -> dict[str, Any]:
+    if not path.exists():
+        return {"next_id": 1, "items": []}
+    data = json.loads(path.read_text(encoding="utf-8"))
+    if not isinstance(data, dict) or "items" not in data:
+        return {"next_id": 1, "items": []}
+    return data
+
+
+def save_store(path: Path, data: dict[str, Any]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(json.dumps(data, indent=2) + "\n", encoding="utf-8")
+    tmp.replace(path)
+
+
+class StoreLock:
+    def __init__(self, path: Path) -> None:
+        self.lock_path = path.with_suffix(".lock")
+        self.handle: Any = None
+
+    def __enter__(self) -> StoreLock:
+        self.lock_path.parent.mkdir(parents=True, exist_ok=True)
+        self.handle = open(self.lock_path, "a+", encoding="utf-8")
+        fcntl.flock(self.handle, fcntl.LOCK_EX)
+        return self
+
+    def __exit__(self, *_: Any) -> None:
+        if self.handle is not None:
+            fcntl.flock(self.handle, fcntl.LOCK_UN)
+            self.handle.close()
+
+
+def send_orca_mail(to: str, subject: str, body: str, msg_type: str, *, dry_run: bool) -> dict[str, Any]:
+    cmd = [resolve_orca_bin(), "orchestration", "send", "--to", to, "--type", msg_type, "--subject", subject]
+    if dry_run:
+        return {"dry_run": True, "command": [*cmd, "--body-file", "<file>", "--json"], "body": body}
+    with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as fh:
+        fh.write(body)
+        tmp_path = fh.name
+    try:
+        proc = subprocess.run([*cmd, "--body-file", tmp_path, "--json"], capture_output=True, text=True)
+        return {
+            "returncode": proc.returncode,
+            "stdout": proc.stdout.strip(),
+            "stderr": proc.stderr.strip(),
+        }
+    finally:
+        try:
+            os.unlink(tmp_path)
+        except OSError:
+            pass
+
+
+def cmd_add(args: argparse.Namespace, path: Path) -> int:
+    with StoreLock(path):
+        store = load_store(path)
+        num = int(store.get("next_id", 1))
+        item_id = f"ny-{num:03d}"
+        store["next_id"] = num + 1
+        item = {
+            "id": item_id,
+            "status": "open",
+            "created_at": utc_now(),
+            "resolved_at": None,
+            "source": one_line(args.source),
+            "kind": args.kind,
+            "title": one_line(args.title),
+            "detail": (args.detail or "").strip(),
+            "pick": one_line(args.pick or ""),
+            "evidence": one_line(args.evidence or ""),
+            "risk": one_line(args.risk or ""),
+            "risk_level": args.risk_level,
+            "reply_to": one_line(args.reply_to or ""),
+            "answer": None,
+        }
+        store["items"].append(item)
+        save_store(path, store)
+
+    mail_result = None
+    if args.notify:
+        if not args.main:
+            print("needs-you: --notify requires --main <orca_session_id or handle>", file=sys.stderr)
+            return 2
+        lines = [
+            f"Item: {item['id']} ({item['kind']}) from {item['source']}",
+            f"Call: {item['title']}",
+        ]
+        if item["pick"]:
+            lines.append(f"Pick: {item['pick']}")
+        if item["evidence"]:
+            lines.append(f"Evidence: {item['evidence']}")
+        if item["risk"]:
+            lines.append(f"Risk: {item['risk']}")
+        if item["detail"]:
+            lines.append("")
+            lines.append(item["detail"])
+        msg_type = "merge_ready" if item["kind"] == "review" else "question"
+        mail_result = send_orca_mail(
+            args.main,
+            f"[needs-you: {item['id']}] {item['title']}",
+            "\n".join(lines) + "\n",
+            msg_type,
+            dry_run=args.dry_run,
+        )
+
+    if args.json:
+        out: dict[str, Any] = {"item": item}
+        if mail_result is not None:
+            out["mail"] = mail_result
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"added {item['id']} [{item['kind']}] ({item['source']}): {item['title']}")
+    return 0
+
+
+def cmd_list(args: argparse.Namespace, path: Path) -> int:
+    store = load_store(path)
+    items = store["items"]
+    if not args.all:
+        items = [it for it in items if it.get("status") == "open"]
+    items = sorted(items, key=lambda it: (RISK_ORDER.get(it.get("risk_level", ""), 3), it.get("created_at", "")))
+    if args.json:
+        print(json.dumps({"items": items}, indent=2))
+        return 0
+    if not items:
+        print("all clear: nothing needs you")
+        return 0
+    for it in items:
+        mark = "x" if it["status"] == "resolved" else " "
+        risk_tag = f" risk:{it['risk_level']}" if it.get("risk_level") else ""
+        print(f"[{mark}] {it['id']} [{it['kind']}{risk_tag}] ({it['source']}): {it['title']}")
+        if it.get("pick"):
+            print(f"    pick: {it['pick']}")
+        if it.get("evidence"):
+            print(f"    evidence: {it['evidence']}")
+        if it.get("risk"):
+            print(f"    risk: {it['risk']}")
+        if it.get("status") == "resolved" and it.get("answer"):
+            print(f"    answer: {it['answer']}")
+    return 0
+
+
+def cmd_resolve(args: argparse.Namespace, path: Path) -> int:
+    with StoreLock(path):
+        store = load_store(path)
+        target = next((it for it in store["items"] if it["id"] == args.id), None)
+        if target is None:
+            print(f"needs-you: unknown id '{args.id}'", file=sys.stderr)
+            return 2
+        target["status"] = "resolved"
+        target["resolved_at"] = utc_now()
+        target["answer"] = one_line(args.answer)
+        save_store(path, store)
+
+    mail_result = None
+    if args.reply:
+        recipient = args.to or target.get("reply_to")
+        if not recipient:
+            print(f"needs-you: {args.id} has no reply_to; pass --to <handle>", file=sys.stderr)
+            return 2
+        body = f"Resolved {target['id']} ({target['title']}):\n{target['answer']}\n"
+        mail_result = send_orca_mail(
+            recipient,
+            f"[resolved: {target['id']}] {target['title']}",
+            body,
+            "status",
+            dry_run=args.dry_run,
+        )
+
+    if args.json:
+        out: dict[str, Any] = {"item": target}
+        if mail_result is not None:
+            out["mail"] = mail_result
+        print(json.dumps(out, indent=2))
+    else:
+        print(f"resolved {target['id']}: {target['answer']}")
+    return 0
+
+
+def cmd_clear(args: argparse.Namespace, path: Path) -> int:
+    with StoreLock(path):
+        store = load_store(path)
+        before = len(store["items"])
+        if args.all:
+            store["items"] = []
+        else:
+            store["items"] = [it for it in store["items"] if it.get("status") != "resolved"]
+        removed = before - len(store["items"])
+        save_store(path, store)
+    print(f"cleared {removed} item(s)")
+    return 0
+
+
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="needs-you", description="Human-action queue for zoz-mode.")
+    parser.add_argument("--file", default=str(DEFAULT_FILE), help="Path to queue JSON file")
+    sub = parser.add_subparsers(dest="command", required=True)
+
+    p_add = sub.add_parser("add", help="Add an open item needing the user")
+    p_add.add_argument("--source", required=True, help="Orchestrator or workstream name")
+    p_add.add_argument("--kind", choices=KINDS, required=True)
+    p_add.add_argument("--title", required=True, help="One-line call or action")
+    p_add.add_argument("--detail", default="", help="Optional multi-line context")
+    p_add.add_argument("--pick", default="", help="Recommended choice")
+    p_add.add_argument("--evidence", default="", help="One-line proof pointer")
+    p_add.add_argument("--risk", default="", help="What could go wrong")
+    p_add.add_argument("--risk-level", choices=("high", "medium", "low", ""), default="")
+    p_add.add_argument("--reply-to", default="", help="Orchestrator Orca handle or session ID")
+    p_add.add_argument("--main", default="", help="Main Session Orca session ID for --notify")
+    p_add.add_argument("--notify", action="store_true", help="Send one Orca mail to --main")
+    p_add.add_argument("--dry-run", action="store_true", help="Do not call orca when notifying")
+    p_add.add_argument("--json", action="store_true")
+
+    p_list = sub.add_parser("list", help="List items waiting on the user")
+    p_list.add_argument("--open", action="store_true", help="Show only open items (default)")
+    p_list.add_argument("--all", action="store_true", help="Include resolved items")
+    p_list.add_argument("--json", action="store_true")
+
+    p_res = sub.add_parser("resolve", help="Mark an item resolved and optionally reply to its orchestrator")
+    p_res.add_argument("id", help="Item ID (e.g. ny-001)")
+    p_res.add_argument("--answer", required=True, help="Decision or action taken")
+    p_res.add_argument("--reply", action="store_true", help="Send resolution back via Orca mail")
+    p_res.add_argument("--to", default="", help="Override recipient handle/session ID")
+    p_res.add_argument("--dry-run", action="store_true", help="Do not call orca when replying")
+    p_res.add_argument("--json", action="store_true")
+
+    p_clr = sub.add_parser("clear", help="Remove resolved items from the queue")
+    p_clr.add_argument("--all", action="store_true", help="Remove all items including open ones")
+
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    parser = build_parser()
+    args = parser.parse_args(argv)
+    path = Path(args.file)
+    if args.command == "add":
+        return cmd_add(args, path)
+    if args.command == "list":
+        return cmd_list(args, path)
+    if args.command == "resolve":
+        return cmd_resolve(args, path)
+    if args.command == "clear":
+        return cmd_clear(args, path)
+    return 2
+
+
+if __name__ == "__main__":
+    sys.exit(main())

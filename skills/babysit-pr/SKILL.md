@@ -85,15 +85,12 @@ A bot finding is a hypothesis. For each one:
    written reason when you decline it.
 4. Resolve the thread only after the reply is posted.
 
-Use the `leaving-pr-comments` skill for every comment posted on the user's
-behalf.
+Use the `leaving-pr-comments` skill and its `scripts/gh-post` wrapper for every
+comment or review reply posted on the user's behalf.
 
-If the repo has `.macroscope/check-run-agents/*.md`, read those rules before you
-reply to a Macroscope finding. Its findings cite them.
-
-Embed screenshots in PR text, do not link them. In a private repo, use
-`![alt](https://github.com/<owner>/<repo>/blob/<sha>/<path>?raw=true)`. After a
-visual revision, post fresh screenshots and mark the old ones superseded.
+If a review bot cites repo-local rule files, read those rules before replying.
+After a visual revision, post fresh screenshots following `file-pr` and mark
+the old ones superseded.
 
 Keep the PR at the size the user's goal needs. Review loops tend to grow a
 PR one cheap-looking fix at a time. Fix real bugs in the intended case.

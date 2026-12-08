@@ -32,11 +32,11 @@ implementation inventory:
 
 BAD
 
-> ❌ Removed implicit workspace carry-over from every "new thread" entry point (cmd+n / cmd+shift+o, sidebar v1/v2 buttons, command palette). New threads inherit only the project from context; branch, worktree, and env mode always come from the configured defaults. Deleted buildContextualThreadOptions, startNewThreadInProjectFromContext, and the v1 sidebar's seed-context machinery.
+> ❌ Refactored SessionStore.save() to clear the expiry timer on refresh, removed legacy cookie fallback from AuthMiddleware, and updated tokenCache TTL propagation across three call sites.
 
 GOOD
 
-> ✅ My "new worktree" default was ignored when starting new threads on existing worktrees. Super unintuitive. Now your preferences always apply.
+> ✅ Users were getting logged out after 15 minutes even while active because token refresh did not reset the session timer. Refresh now extends the active session cleanly.
 
 Embed screenshots, do not link them. In a private repo, use
 `![alt](https://github.com/<owner>/<repo>/blob/<sha>/<path>?raw=true)`. For
@@ -58,18 +58,23 @@ sentences under the table, not between images. For example:
 | **Empty list** | <img src="..." width="250" alt="Empty list, light"> | – |
 ```
 
-Never use the em-dash character in the title or description.
-
 End the description with the public model name and harness that made the
 changes, for example `Created with <model> in <harness>.` Include subagent
 models that wrote part of the change. Use the model name the harness reports.
 If model identity is unavailable, name the harness without guessing a model.
 
-Before submission, check the title, description, quotes, and attachments for
-secrets and private details.
+Open a real PR rather than a draft so review bots run. Submit through
+`~/.agents/skills/leaving-pr-comments/scripts/gh-post pr-create` so the em-dash
+ban and secret scan run mechanically before hitting GitHub:
 
-Open a real PR rather than a draft so review bots run. If `gh pr create` fails
-because the GraphQL rate limit is used up, open it through REST with
+```bash
+~/.agents/skills/leaving-pr-comments/scripts/gh-post pr-create \
+  --title "<title>" --body-file <tmp>/pr-body.md
+```
+
+If `gh pr create` fails because the GraphQL rate limit is used up, validate
+first with `gh-post check --title "<title>" --body-file <tmp>/pr-body.md`, then
+open it through REST with
 `gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`. If the user also asked
 to babysit it, continue with the `babysit-pr` skill.
 

@@ -1,0 +1,238 @@
+#!/usr/bin/env python3
+"""check-stack: self-enforcing validation and test runner for stack.
+
+Validates:
+  1. Every skills/<dir>/SKILL.md exists, has valid frontmatter, name == dir, and description.
+  2. README.md skill table stays in exact sync with skills/*/.
+  3. Relative Markdown links and zoz-mode playbook references resolve to real files.
+  4. Zero stale references to orchestra-mode.
+  5. Zero literal em-dash characters (U+2014) in docs, skills, and scripts.
+  6. Executable bits and syntax checks (py_compile / sh -n) on all scripts.
+  7. install.sh end-to-end test in a temporary directory (linking, broken-link cleanup, real-dir safety).
+  8. Full unittest suite under tests/.
+"""
+
+from __future__ import annotations
+
+import os
+import py_compile
+import re
+import stat
+import subprocess
+import sys
+import tempfile
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+SKILLS_DIR = ROOT / "skills"
+EM_DASH = "\u2014"
+
+
+def parse_frontmatter(text: str) -> dict[str, str] | None:
+    lines = text.splitlines()
+    if not lines or lines[0].strip() != "---":
+        return None
+    end = None
+    for idx in range(1, len(lines)):
+        if lines[idx].strip() == "---":
+            end = idx
+            break
+    if end is None:
+        return None
+    data: dict[str, str] = {}
+    current_key: str | None = None
+    for line in lines[1:end]:
+        if re.match(r"^[A-Za-z0-9_-]+:", line):
+            key, _, val = line.partition(":")
+            current_key = key.strip()
+            data[current_key] = val.strip()
+        elif current_key and line.startswith((" ", "\t")):
+            data[current_key] = (data[current_key] + " " + line.strip()).strip()
+    return data
+
+
+def check_skills(errors: list[str]) -> set[str]:
+    skill_names: set[str] = set()
+    for entry in sorted(SKILLS_DIR.iterdir()):
+        if not entry.is_dir() or entry.name.startswith("."):
+            continue
+        skill_names.add(entry.name)
+        skill_md = entry / "SKILL.md"
+        if not skill_md.exists():
+            errors.append(f"missing {skill_md.relative_to(ROOT)}")
+            continue
+        fm = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
+        if fm is None:
+            errors.append(f"{skill_md.relative_to(ROOT)}: missing or malformed YAML frontmatter")
+            continue
+        name = fm.get("name", "").strip("'\"")
+        desc = fm.get("description", "").strip("'\"")
+        if name != entry.name:
+            errors.append(f"{skill_md.relative_to(ROOT)}: frontmatter name '{name}' != folder '{entry.name}'")
+        if not desc or desc in (">-", ">", "|", "|-"):
+            errors.append(f"{skill_md.relative_to(ROOT)}: empty description")
+    return skill_names
+
+
+def check_readme_table(skill_names: set[str], errors: list[str]) -> None:
+    readme = ROOT / "README.md"
+    text = readme.read_text(encoding="utf-8")
+    in_table = False
+    listed: set[str] = set()
+    for line in text.splitlines():
+        if line.strip().startswith("| Skill |"):
+            in_table = True
+            continue
+        if in_table:
+            if not line.strip().startswith("|"):
+                break
+            if re.match(r"^\|\s*-+", line.strip()):
+                continue
+            m = re.match(r"^\|\s*`([^`]+)`\s*\|", line.strip())
+            if m:
+                listed.add(m.group(1))
+    missing = sorted(skill_names - listed)
+    extra = sorted(listed - skill_names)
+    if missing:
+        errors.append(f"README.md skill table missing: {', '.join(missing)}")
+    if extra:
+        errors.append(f"README.md skill table lists unknown skills: {', '.join(extra)}")
+
+
+def check_links_and_prose(errors: list[str]) -> None:
+    md_files = [ROOT / "README.md", *sorted(SKILLS_DIR.rglob("*.md"))]
+    link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
+    playbook_re = re.compile(r"`(playbooks/[A-Za-z0-9_.-]+\.md)`")
+    for path in md_files:
+        text = path.read_text(encoding="utf-8")
+        rel = path.relative_to(ROOT)
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if EM_DASH in line:
+                errors.append(f"{rel}:{lineno}: contains forbidden em-dash (U+2014)")
+            if "orchestra-mode" in line:
+                errors.append(f"{rel}:{lineno}: stale reference to 'orchestra-mode'")
+        for match in link_re.finditer(text):
+            target = match.group(1).strip()
+            if target.startswith(("http://", "https://", "mailto:", "#")):
+                continue
+            target_path = target.split("#", 1)[0]
+            if not target_path:
+                continue
+            resolved = (path.parent / target_path).resolve()
+            if not resolved.exists():
+                errors.append(f"{rel}: broken link '{target}'")
+        if path.is_relative_to(SKILLS_DIR / "zoz-mode"):
+            for match in playbook_re.finditer(text):
+                pb = SKILLS_DIR / "zoz-mode" / match.group(1)
+                if not pb.exists():
+                    errors.append(f"{rel}: missing playbook '{match.group(1)}'")
+
+
+def check_scripts(errors: list[str]) -> None:
+    script_files: list[Path] = [ROOT / "install.sh"]
+    if (ROOT / "scripts").exists():
+        script_files.extend(p for p in sorted((ROOT / "scripts").iterdir()) if p.is_file())
+    for sdir in sorted(SKILLS_DIR.glob("*/scripts")):
+        for p in sorted(sdir.iterdir()):
+            if p.is_file() and p.name != "__init__.py" and not p.name.endswith(".pyc"):
+                script_files.append(p)
+
+    for path in script_files:
+        rel = path.relative_to(ROOT)
+        text = path.read_text(encoding="utf-8")
+        for lineno, line in enumerate(text.splitlines(), start=1):
+            if EM_DASH in line:
+                errors.append(f"{rel}:{lineno}: contains literal em-dash (U+2014)")
+
+        is_helper_module = path.suffix == ".py" and not text.startswith("#!")
+        if not is_helper_module:
+            mode = path.stat().st_mode
+            if not (mode & stat.S_IXUSR):
+                errors.append(f"{rel}: missing executable bit (+x)")
+
+        first_line = text.splitlines()[0] if text else ""
+        if path.suffix == ".py" or "python" in first_line:
+            try:
+                py_compile.compile(str(path), doraise=True)
+            except py_compile.PyCompileError as exc:
+                errors.append(f"{rel}: python syntax error: {exc}")
+        elif path.suffix == ".sh" or first_line.startswith("#!/bin/sh"):
+            proc = subprocess.run(["sh", "-n", str(path)], capture_output=True, text=True)
+            if proc.returncode != 0:
+                errors.append(f"{rel}: shell syntax error: {proc.stderr.strip()}")
+
+
+def check_install_sh(skill_names: set[str], errors: list[str]) -> None:
+    with tempfile.TemporaryDirectory(prefix="check-stack-install-") as tmp:
+        tmp_path = Path(tmp)
+        agents_dir = tmp_path / "agents"
+        claude_dir = tmp_path / "claude"
+        env = {**os.environ, "AGENTS_SKILLS_DIR": str(agents_dir), "CLAUDE_SKILLS_DIR": str(claude_dir)}
+
+        # Seed a real directory to ensure install.sh never overwrites user-owned dirs.
+        real_dir = agents_dir / "user-owned"
+        real_dir.mkdir(parents=True)
+        (real_dir / "marker.txt").write_text("keep", encoding="utf-8")
+
+        # Seed a broken link pointing into this checkout to ensure cleanup removes it.
+        broken_link = agents_dir / "stale-removed-skill"
+        broken_link.symlink_to(SKILLS_DIR / "stale-removed-skill")
+
+        proc = subprocess.run([str(ROOT / "install.sh")], env=env, capture_output=True, text=True)
+        if proc.returncode != 0:
+            errors.append(f"install.sh failed ({proc.returncode}): {proc.stderr.strip()}")
+            return
+
+        if broken_link.is_symlink() or broken_link.exists():
+            errors.append("install.sh failed to remove broken symlink into checkout")
+        if not (real_dir / "marker.txt").exists():
+            errors.append("install.sh clobbered a real user directory")
+
+        for name in sorted(skill_names):
+            a_link = agents_dir / name
+            c_link = claude_dir / name
+            if not a_link.is_symlink() or a_link.resolve() != (SKILLS_DIR / name).resolve():
+                errors.append(f"install.sh: bad agents link for {name}")
+            if not c_link.is_symlink() or c_link.resolve() != (SKILLS_DIR / name).resolve():
+                errors.append(f"install.sh: bad claude link for {name}")
+
+
+def run_unit_tests(errors: list[str]) -> None:
+    tests_dir = ROOT / "tests"
+    if not tests_dir.exists():
+        errors.append("missing tests/ directory")
+        return
+    proc = subprocess.run(
+        [sys.executable, "-m", "unittest", "discover", "-s", str(tests_dir), "-v"],
+        cwd=str(ROOT),
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0:
+        errors.append("unit tests failed:\n" + proc.stdout + "\n" + proc.stderr)
+    else:
+        for line in proc.stderr.splitlines():
+            if line.startswith("Ran ") or line.strip() == "OK":
+                print(f"check-stack: tests: {line}")
+
+
+def main() -> int:
+    errors: list[str] = []
+    skill_names = check_skills(errors)
+    check_readme_table(skill_names, errors)
+    check_links_and_prose(errors)
+    check_scripts(errors)
+    check_install_sh(skill_names, errors)
+    run_unit_tests(errors)
+
+    if errors:
+        for err in errors:
+            print(f"check-stack: ERROR: {err}", file=sys.stderr)
+        return 1
+
+    print(f"check-stack: OK ({len(skill_names)} skills, README synced, links/scripts/install.sh/tests green)")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
