@@ -19,12 +19,17 @@ Separate signal from worker churn across three tiers:
    builds, or poll ticks. For an epic or multi-issue stream, spawn an
    **Orchestrator** as a supervised sub-worker of the Main Session with
    `scripts/dispatch-worker --role orchestrator --agent claude --model
-   claude-opus-5-5 --effort high` and stay quiet until a milestone lands or an
+   claude-opus-5-5 --effort medium` (use `--effort high` only for unusually
+   complex or high-risk epics) and stay quiet until a milestone lands or an
    item hits `needs-you`.
 2. **Orchestrator (worker-facing, high noise).** Runs the issue swarm, reviews,
    builds, and PR watchers. Whenever it hits a human-only action, decision gate,
    or review-ready PR, it records one item with `scripts/needs-you add --notify`
    and moves on to unblocked work instead of repeating itself or giving up.
+   Non-blocking harness or environment friction (stale selectors, flaky tools,
+   missing fixtures) goes to `scripts/needs-you add --kind friction` without
+   `--notify`, so `correct` and `reflect` can harvest it without waking the
+   Main Session.
 3. **Workers (isolated Orca worktrees).** Execute bounded task specs via
    `scripts/dispatch-worker` and report only to their orchestrator.
 
@@ -36,11 +41,11 @@ an extra orchestrator layer.
 - Prefer structural enforcement over prose: architecture, then types/lint/CI,
   then behavioral tests, then docs last. Use the scripts below instead of
   following repeated rules from memory.
-- Work in small, agreed-scope iterations. Never expand scope silently, and mind
-  the token budget.
+- Work in small, agreed-scope iterations. Never expand scope silently.
 - When blocked, report early: what failed, what you changed, and the smallest
   help needed. When a quick manual step on the user's side beats a costly
-  workaround, offload it via `scripts/needs-you`.
+  workaround, offload it via `scripts/needs-you`. Log non-blocking harness or
+  environment problems with `scripts/needs-you add --kind friction`.
 - When a decision is the user's, explain each option's mechanics and
   consequence first. Bare option labels are not enough.
 - Before using an external system (databases, error trackers, analytics,
@@ -55,22 +60,24 @@ an extra orchestrator layer.
   another one with `--on <name>`. Never call an agent CLI (`pi -p`, `agy -p`,
   `claude -p`) yourself, and never start one over ssh. The one exception is
   your own harness's built-in subagents for quick local reads.
-- Agents fetch what they need themselves. Never ask the user to sign in, copy a
-  key, or click in their browser.
+- Fetch what you need yourself. Ask the user for a sign-in, key, or browser
+  click only when the vault and API cannot do it (2FA, CAPTCHA, or an account
+  it does not hold), and then only through `scripts/needs-you`.
 - Read credentials from the repo's documented secret source (env vars or
   configured secret manager). Never print, log, commit, or pass a secret as a
   visible argument; feed it through an env var or subshell. Write generated
   `.env*` files only to git-ignored paths.
-- Use Orca's embedded browser, never the user's own Chrome. When a safety rule
-  refuses to type a password into a page, sign in through the API with a local,
-  uncommitted script and seed only the session into the tab. Device runs go
-  through `orca emulator`. If a repo ships a `verify-<app>` skill, use it.
-- If a session's safety check still refuses vault access, report it once with
-  the exact command. Do not route around it.
+- Use Orca's embedded browser, never the user's own Chrome. For local test
+  accounts, prefer signing in through the local API and seeding only the
+  session into the tab instead of typing passwords into a browser page. Device
+  runs go through `orca emulator`. If a repo ships a `verify-<app>` skill, use
+  it.
+- If a session's safety check refuses vault access or an action, report it once
+  with the exact command. Do not route around it.
 - When the user repeats a multi-step workflow, a correction, or a preference,
-  point it out at a natural pause and offer to capture it, never unprompted.
-  Use `correct` to make repeated mistakes impossible and `reflect` to route
-  durable learnings.
+  point it out at a natural pause and offer to capture it; capture it only
+  after the user agrees. Use `correct` to make repeated mistakes impossible and
+  `reflect` to route durable learnings.
 - Keep temporary artifacts out of the repo: screenshots, one-off scripts,
   briefs, handoff notes. Keep them outside, delete them when done, and check
   `git status` before handoff.
@@ -82,11 +89,15 @@ an extra orchestrator layer.
 
 Delegate whenever it is cheaper than doing the work yourself, and you may
 delegate without asking. Launch every worker with `scripts/dispatch-worker`,
-which prepends `worker.md` and enforces the role and effort rules below:
+which prepends `worker.md` (`orchestrator.md` for `--role orchestrator`) and
+exits 2 on two rules only: `pi` for `--role visual`, and a Claude effort above
+`high`. It does not check the other model and effort choices below, so pick
+them yourself:
 
 - **Orchestrator (sub-worker of Main Session)**: `claude` (`claude-opus-5-5`,
-  `--effort high`) via `dispatch-worker --role orchestrator`. Use Sonnet `high`
-  only for pure mechanical sweep epics.
+  `--effort medium` by default; use `--effort high` only for unusually complex
+  or high-risk epics) via `dispatch-worker --role orchestrator`. Use Sonnet
+  `high` only for pure mechanical sweep epics.
 - **Default worker**: `pi` (`opencode-go/deepseek-v4.1-flash`) via Orca.
   Effort: `max` for judgement (adapters, money, security, hard debugging),
   `medium` for bounded investigations, `low` for mechanical work.
@@ -100,17 +111,21 @@ which prepends `worker.md` and enforces the role and effort rules below:
 - **Visual work** (UI changes, simulator screenshots, Light/Dark checks, design
   tools): Claude worker, never `pi` (`dispatch-worker --role visual` rejects
   `pi`). Sonnet for known-state screenshots, Opus for design judgement.
-- **Copywriting**: Gemini 4 Neon as a read-only Orca worker
+- **Copywriting**: For small copy edits, apply `unslop` directly. For larger
+  copywriting passes, delegate to Gemini 4 Neon as a read-only Orca worker
   (`--role copywriter --agent antigravity --model gemini-4-neon --effort
-  medium`). `dispatch-worker --role copywriter` automatically injects `unslop`
-  rules. Neon proposes variants; you check and place them.
+  medium`); `dispatch-worker --role copywriter` injects `unslop` rules
+  automatically. Neon proposes variants; you check and place them.
 - **Escalation**: let the worker self-verify with a check, raise effort one
   level, then Gemini 4 Neon (`high` then `xhigh`), then a Claude model at a
   lower effort. Never set a Claude worker above `high` (`dispatch-worker`
   rejects `xhigh`, `max`, and `ultracode`).
-- **Accept nothing unverified**: read the full diff, run checks yourself, and
-  state where verification stopped on the proof ladder before closing or
-  building on a worker's output.
+- **Verify proportionally, accept nothing blind**: always read the full diff
+  and state where verification stopped on the proof ladder before closing or
+  building on a worker's output. For `pi` workers, re-run checks yourself and
+  spot-check citations. For frontier workers (Claude or Gemini), accept
+  deterministic CI or `verify-<app>` output they ran unless there is a gap or
+  contradiction.
 - **Close merged worktrees** only after `scripts/worktree-audit` marks them
   `safe`.
 
@@ -130,9 +145,10 @@ it stopped:
 Paths resolve under `~/.agents/skills/`:
 
 - `zoz-mode/scripts/dispatch-worker`: Orca worker launcher with `worker.md` /
-  `orchestrator.md` injection and model/effort guardrails.
-- `zoz-mode/scripts/needs-you`: append-safe human-action queue connecting noisy
-  orchestrators to the calm Main Session.
+  `orchestrator.md` injection, UTC time-box clocks, and model/effort guardrails.
+- `zoz-mode/scripts/needs-you`: append-safe human-action queue (`action`,
+  `decision`, `review`) connecting noisy orchestrators to the calm Main Session,
+  plus non-blocking `--kind friction` logging for `correct` and `reflect`.
 - `zoz-mode/scripts/log.sh`: append-only 6-column UTC TSV logger for unattended
   runs (formula-injection safe).
 - `zoz-mode/scripts/worktree-audit`: read-only classifier (`hold-wip`,

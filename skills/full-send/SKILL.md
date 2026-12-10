@@ -14,9 +14,9 @@ this grant unless the user explicitly says `full send`, `full send fast`, or
 
 | Trigger | Loop review | Proof | Merge |
 |---|---|---|---|
-| **full send** (default) | Yes (`loop-review`) | Full Proof below | Merges once merge gate passes |
+| **full send** (default) | Risk-gated (`loop-review` for money, security, auth, permissions, state/concurrency, or when asked; otherwise self-review diff once) | Full Proof below | Merges once merge gate passes |
 | **full send fast** | Skip (self-review diff once) | Green CI is enough for logic, config, and docs; UI/runtime changes still need full Proof; watch with `pr-wait --until green` unless repo `AGENTS.md` requires a gating bot | Merges once merge gate passes |
-| **full stop** | Yes (`loop-review`) | Full Proof below | **Never merges.** Disable auto-merge and remove from merge queue before pushing; stop open and merge-ready |
+| **full stop** | Risk-gated (same as `full send`) | Full Proof below | **Never merges.** Disable auto-merge and remove from merge queue before pushing; stop open and merge-ready |
 
 None of these modes grant a force-push. To update a branch, follow `babysit-pr`:
 rebase onto a new branch and open a replacement PR.
@@ -32,11 +32,16 @@ data deletion, or bypassing a harness approval prompt.
 ## Steps
 
 1. **Finish the change.** Complete the goal with the smallest change that
-   works. If on the default branch, create a branch first. Delegate bounded
-   edits to cheap workers (`zoz-mode/scripts/dispatch-worker`) and visual checks
-   to Claude workers. Keep decisions, review, and final verification yourself.
+   works. If on the default branch, create a branch first. When an edit is
+   bounded and large enough to repay writing the spec, delegate it to a cheap
+   worker (`zoz-mode/scripts/dispatch-worker`), and send visual checks you do
+   not run yourself to Claude workers; do small edits directly. Keep
+   decisions, review, and final verification yourself.
 2. **Prove it.** Get proof matching the selected mode (see Proof).
-3. **Get feedback.** Run `loop-review` (skipped in `full send fast`).
+3. **Get feedback.** In `full send` and `full stop`, run `loop-review` when the
+   diff touches money, security, auth, permissions, or state/concurrency, or
+   when the user asked for it; otherwise self-review the diff once before
+   filing (review bots and CI still cover the PR). Skipped in `full send fast`.
 4. **File the PR** with `file-pr` (using `gh-post`). Rebase onto the latest
    default branch first. Put how you proved the change in the PR description.
 5. **Babysit the PR** with `babysit-pr` (`pr-wait`). Fix real findings and CI
@@ -83,11 +88,14 @@ GitHub reports merged.
 
 Ask only when you cannot continue alone: unprovable change, unfixable merge
 gate, action outside the grant (production, data deletion, closing a PR,
-force-push, external system mutation), ambiguous goal, or superseded PR.
+force-push, external system mutation), ambiguous goal, or superseded PR. Include
+full context (PR link, blocker, options with mechanics and consequences,
+recommendation first):
 
-Use the harness question tool with full context (PR link, blocker, options with
-mechanics and consequences, recommendation first). If running as an Orchestrator
-under `zoz-mode`, offload the call with
-`~/.agents/skills/zoz-mode/scripts/needs-you add --notify` so the Main Session
-surfaces it without worker noise. Otherwise take the safe path: leave the PR
-open and unmerged, and lead your final message with the question.
+- **Orchestrator under `zoz-mode`:** offload the call with
+  `~/.agents/skills/zoz-mode/scripts/needs-you add --notify` so the Main
+  Session surfaces it without worker noise.
+- **Attended session:** use the harness question tool.
+- **Unattended standalone session:** do not block on a question tool; take the
+  safe path by leaving the PR open and unmerged, and lead your final message
+  with the question.

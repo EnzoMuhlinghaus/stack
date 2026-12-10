@@ -13,6 +13,7 @@ Replaces repeated prose in delegation specs by:
 from __future__ import annotations
 
 import argparse
+import datetime as dt
 import json
 import os
 import subprocess
@@ -42,6 +43,21 @@ def resolve_orca_bin() -> str:
     return os.environ.get("ORCA_CLI_COMMAND") or "orca"
 
 
+def strip_unslop_for_prompt(text: str) -> str:
+    lines = text.splitlines()
+    if lines and lines[0].strip() == "---":
+        for idx in range(1, len(lines)):
+            if lines[idx].strip() == "---":
+                lines = lines[idx + 1 :]
+                break
+    filtered = [
+        line
+        for line in lines
+        if line.strip() != "Rule numbers are stable ids that other skills cite. A removed rule leaves a gap."
+    ]
+    return "\n".join(filtered).strip()
+
+
 def validate_policy(role: str, agent: str, effort: str | None) -> list[str]:
     errors: list[str] = []
     agent_l = agent.lower()
@@ -60,9 +76,16 @@ def compose_spec(role: str, user_spec: str, time_box: int | None) -> str:
     if role in ("reviewer", "copywriter"):
         parts.append(READ_ONLY_FENCE.strip())
     if role == "copywriter" and UNSLOP_RULES.exists():
-        parts.append(UNSLOP_RULES.read_text(encoding="utf-8").strip())
+        parts.append(strip_unslop_for_prompt(UNSLOP_RULES.read_text(encoding="utf-8")))
     if time_box is not None:
-        parts.append(f"Time box: {time_box} minutes. Stop and report partial findings or BLOCKED if exceeded.")
+        now = dt.datetime.now(dt.timezone.utc)
+        deadline = now + dt.timedelta(minutes=time_box)
+        start_str = now.strftime("%Y-%m-%dT%H:%M:%SZ")
+        deadline_str = deadline.strftime("%Y-%m-%dT%H:%M:%SZ")
+        parts.append(
+            f"Time box: {time_box} minutes. Started at {start_str}; deadline {deadline_str} "
+            "(check `date -u`). Stop and report partial findings or BLOCKED if exceeded."
+        )
     parts.append("# Task Spec\n\n" + user_spec.strip())
     return "\n\n---\n\n".join(parts) + "\n"
 

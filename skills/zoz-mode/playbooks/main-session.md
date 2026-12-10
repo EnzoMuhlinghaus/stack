@@ -22,9 +22,11 @@ a supervised sub-worker of the Main Session:
   --role orchestrator \
   --spec-file /tmp/epic-42-spec.md \
   --worktree current \
-  --agent claude --model claude-opus-5-5 --effort high \
+  --agent claude --model claude-opus-5-5 --effort medium \
   --task-title "Orchestrator: epic #42"
 ```
+
+Use `--effort high` only for unusually complex or high-risk epics.
 
 Include your own Orca session ID (`orca status --json` -> `caller.orcaSessionId`)
 in the spec so the orchestrator passes `--main <id> --notify` to

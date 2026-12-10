@@ -16,19 +16,22 @@ contents match the goal.
 
 PR titles usually become commit messages, so follow the repository's title
 conventions. Look at recently merged PRs and Git history for examples. Prefer a
-concise, human-readable title that explains why the change matters:
+concise, human-readable title that explains why the change matters (illustrative
+examples; match the change rather than forcing a metric into every title):
 
 BAD
 
 > ❌ perf(server): negotiate permessage-deflate on the websocket
+> ❌ fix(auth): update refresh handler and session store
 
 GOOD
 
 > ✅ perf(server): cut websocket frame size by 70%+ with gzipping
+> ✅ fix(auth): stop logging active users out on token refresh
 
 Open the description with a simple explanation of the problem based on the
 user's original prompt, then briefly explain the solution. Do not lead with an
-implementation inventory:
+implementation inventory (illustrative example):
 
 BAD
 

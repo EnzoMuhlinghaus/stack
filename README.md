@@ -57,7 +57,7 @@ layer.
 ```mermaid
 flowchart TD
     User["You"] <-->|"batch approval and open asks"| Main["Tier 1: Main Session (Claude Code or Antigravity)"]
-    Main -->|"dispatch-worker --role orchestrator"| Orch["Tier 2: Orchestrator sub-worker (Claude Opus 5.5, high)"]
+    Main -->|"dispatch-worker --role orchestrator"| Orch["Tier 2: Orchestrator sub-worker (Claude Opus 5.5, medium)"]
     Orch -->|"needs-you add --notify"| Queue["scripts/needs-you (locked human-action queue)"]
     Queue -->|"needs-you list --open"| Main
     Main -->|"needs-you resolve --reply"| Orch
@@ -76,11 +76,11 @@ and enforces hard exit-2 rules before calling `orca orchestration worker-start`:
 | Role | Agent and model | Effort | Mechanical guardrail |
 |---|---|---|---|
 | Main Session | Claude Code or Antigravity (`gemini-4-neon`) | `high` | Stays low-noise via `playbooks/main-session.md` |
-| Orchestrator | `claude` (`claude-opus-5-5`) | `high` | `--role orchestrator` injects `orchestrator.md` |
+| Orchestrator | `claude` (`claude-opus-5-5`) | `medium` (`high` for complex epics) | `--role orchestrator` injects `orchestrator.md` |
 | Coding worker | `pi` (`opencode-go/deepseek-v4.1-flash`) | `low` / `medium` / `max` | `--role worker` injects `worker.md` |
 | Visual worker | `claude` (`sonnet` screenshots, `opus` design) | `<= high` | Exits `2` on `pi` or Claude effort above `high` (`xhigh`, `max`, `ultracode`) |
 | Loop reviewer | `antigravity` (`gemini-4-neon`) | `high` | `--role reviewer` adds read-only fence |
-| Copywriter | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` adds read-only fence and injects `unslop` |
+| Copywriter (large passes) | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` adds read-only fence and injects `unslop` (frontmatter stripped) |
 
 Escalation when a worker stalls: let it self-verify with a check, raise effort
 one notch, switch to `gemini-4-neon` (`high`, then `xhigh`), then step up to a
@@ -100,13 +100,13 @@ dependencies:
 
 | Script | Prose rule replaced | Contract |
 |---|---|---|
-| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, worker invariants, effort caps, no `pi` on UI | Injects `worker.md` / `orchestrator.md` / `unslop`; exits `2` on forbidden agent or effort |
-| [`skills/zoz-mode/scripts/needs-you`](skills/zoz-mode/scripts/needs-you) | Buried human asks in orchestrator logs | File-locked JSON queue (`add`, `list`, `resolve`, `clear`) with `--notify` and `--reply` Orca mail |
+| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, worker invariants, effort caps, no `pi` on UI | Injects `worker.md` / `orchestrator.md` / stripped `unslop` and UTC time-box clocks; exits `2` on `pi` for visual or Claude effort above `high` |
+| [`skills/zoz-mode/scripts/needs-you`](skills/zoz-mode/scripts/needs-you) | Buried human asks in orchestrator logs and lost harness friction | File-locked JSON queue (`add`, `list`, `resolve`, `clear`) with `--notify` / `--reply` Orca mail and non-blocking `--kind friction` logging |
 | [`skills/leaving-pr-comments/scripts/gh-post`](skills/leaving-pr-comments/scripts/gh-post) | Attribution callout, secret checks, em-dash ban | Exits `2` on `U+2014` or secret patterns; prepends GitHub NOTE callout on comments and replies |
 | [`skills/babysit-pr/scripts/pr-wait`](skills/babysit-pr/scripts/pr-wait) | Manual `gh` polling loops | Single-lock PR watcher backed by unit-tested [`pr_wait_policy.py`](skills/babysit-pr/scripts/pr_wait_policy.py); exits `0` ready, `1` action needed, `2` bad input |
 | [`skills/zoz-mode/scripts/worktree-audit`](skills/zoz-mode/scripts/worktree-audit) | Manual dirty-worktree checks before closing | Read-only classifier (`main`, `safe`, `hold-wip`, `hold-open-pr`), ignoring git-ignored `.env*` files |
 | [`skills/zoz-mode/scripts/log.sh`](skills/zoz-mode/scripts/log.sh) | Hand-formatted unattended decision logs | Append-only 6-column UTC TSV with single-line flattening and formula-injection escaping |
-| [`scripts/check-stack`](scripts/check-stack) | Keeping skills, README, links, and scripts in sync | Validates frontmatter, README table, relative links, em-dash ban, syntax, `install.sh`, and 20 unit tests in CI |
+| [`scripts/check-stack`](scripts/check-stack) | Keeping skills, README, links, and scripts in sync | Validates frontmatter, README table, relative links, em-dash ban, syntax, `install.sh`, and the unit test suite in CI |
 
 ## Common workflows
 
@@ -114,24 +114,26 @@ dependencies:
   Session reads every issue and comment (`playbooks/epic-kickoff.md`), gets your
   approval on the batch, spawns an Opus 5.5 Orchestrator (`playbooks/main-session.md`),
   and surfaces only open items in `needs-you`.
-- **Ship a single change hands-off:** Say `full send` (full proof, cross-family
-  review, PR, babysit, merge), `full send fast` (skip review and take green CI
-  as proof for non-UI work), or `full stop` (do everything except merge).
+- **Ship a single change hands-off:** Say `full send` (full proof, risk-gated
+  cross-family review, PR, babysit, merge), `full send fast` (skip review and
+  take green CI as proof for non-UI work), or `full stop` (do everything except
+  merge).
 - **Add live app verification to a repo:** Run `/create-verification-skill` once
   per repository to generate a committed `verify-<app>` skill wired to Orca's
   browser, `orca emulator`, or CLI, proven end-to-end before handoff. Keep it
   current with `/maintain-verification-skill`.
-- **Eliminate repeat agent mistakes:** Run `correct` to mine git history and
-  reviews for mistakes that happened twice, enforce each at the highest level
-  that works, and prove the new check catches the old bug. Run `reflect` after
-  a hard session to route durable lessons into repo docs, `stack`, or a backlog.
+- **Eliminate repeat agent mistakes:** Run `correct` to mine git history,
+  reviews, and recorded `--kind friction` items for mistakes that happened
+  twice, enforce each at the highest level that works, and prove the new check
+  catches the old bug. Run `reflect` after a hard session to route durable
+  lessons into repo docs, `stack`, or a backlog.
 
 ## Skills
 
 | Skill | Say | What it does |
 |---|---|---|
 | `zoz-mode` | "zoz mode" | Operating mode with Main Session / Orchestrator / Worker noise separation, delegation rules, settings, scripts, and playbooks. |
-| `full-send` | "full send" / "full send fast" / "full stop" | Runs a change end-to-end autonomously: proves it, reviews it, files it, babysits it, and merges it (fast skips review for non-UI; stop leaves PR merge-ready). |
+| `full-send` | "full send" / "full send fast" / "full stop" | Runs a change end-to-end autonomously: proves it, runs risk-gated review, files it, babysits it, and merges it (fast skips review for non-UI; stop leaves PR merge-ready). |
 | `loop-review` | "loop review" | Cross-family adversarial review loop with `git patch-id` rebase persistence and execution-proven mode (proof level 4+). |
 | `file-pr` | "file a PR" | Files a problem-first PR through `gh-post`, with side-by-side Light/Dark screenshot tables and model attribution. |
 | `takeover` | `/takeover` | Takes over or modernizes an existing PR, stale branch, or agent thread (`MODERNIZE` / `REWORK` / `CLOSE` + `git range-diff`) while preserving contributor credit. |
