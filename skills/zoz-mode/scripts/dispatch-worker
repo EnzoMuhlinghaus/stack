@@ -11,7 +11,8 @@ Replaces repeated prose in delegation specs by:
       * A target worktree in the caller's own repo must be an Orca child
         (`parentWorktreeId` set); otherwise exit 2 unless `--parent` (set it)
         or `--no-parent` (unrelated same-repo work) is given. A target in
-        another repo is top-level by design and launches as-is.
+        another repo, or one that resolves to the caller's own worktree, is
+        exempt and launches as-is.
 """
 
 from __future__ import annotations
@@ -168,8 +169,9 @@ def check_parent(args: argparse.Namespace) -> tuple[int, dict]:
     """Refuse or repair a parentless same-repo target worktree before launching.
 
     Returns (exit_code, report). A non-zero exit_code means do not launch.
-    Current/active target the caller's own worktree, so they are exempt, and a
-    target in another repo is top-level by design, so it is exempt too.
+    Current/active target the caller's own worktree, so they are exempt, and so
+    is any selector that resolves to it. A target in another repo is top-level
+    by design, so it is exempt too.
     """
     report: dict = {
         "worktree": args.worktree,
@@ -203,6 +205,12 @@ def check_parent(args: argparse.Namespace) -> tuple[int, dict]:
         report["status"] = "caller-lookup-failed"
         report["error"] = str(exc)
         return 2, report
+
+    caller_id = caller.get("id")
+    if caller_id and caller_id == worktree.get("id"):
+        report["status"] = "caller-worktree"
+        report["reason"] = "target is the caller's own worktree: no parent check"
+        return 0, report
 
     if not (repo_keys(caller) & repo_keys(worktree)):
         report["status"] = "cross-repo"
