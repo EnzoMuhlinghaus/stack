@@ -11,13 +11,14 @@ offloaded orchestrator ask is missed.
 First sentence: what waits on the user, or that nothing does (`all clear`). If
 nothing happened and nothing waits, say that and stop.
 
-## What happened, under 100 words
+## What happened, briefly
 
-Sum up what changed for the user, not how you did it. Say "the tests pass", not
-"CI is green". Leave out hashes, counts, and file paths unless one is needed to
-decide something. Name each PR, branch, or worker by a name the user knows. Name
-any bug found and fixed on the way, and say what is still running or broken.
-Leave out anything the open calls already say.
+Keep this part short enough to read at a glance. Sum up what changed for the
+user, not how you did it. Say "the tests pass", not "CI is green". Leave out
+hashes, counts, and file paths unless one is needed to decide something. Name
+each PR, branch, or worker by a name the user knows. Name any bug found and
+fixed on the way, and say what is still running or broken. Leave out anything
+the open calls already say.
 
 ## Then each call
 

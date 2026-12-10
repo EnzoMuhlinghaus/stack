@@ -74,6 +74,8 @@ class TestDispatchWorker(unittest.TestCase):
             self.assertIn("# Worker Contract", rev_payload["spec_preview"])
             self.assertIn("# Read-Only Fence", rev_payload["spec_preview"])
             self.assertIn("Time box: 15 minutes", rev_payload["spec_preview"])
+            self.assertIn("Started at ", rev_payload["spec_preview"])
+            self.assertIn("; deadline ", rev_payload["spec_preview"])
             self.assertIn("worker-start", rev_payload["command"])
 
             out_orch = Path(tmp) / "orch.md"
@@ -85,7 +87,7 @@ class TestDispatchWorker(unittest.TestCase):
                 "--model",
                 "claude-opus-5-5",
                 "--effort",
-                "high",
+                "medium",
                 "--spec-file",
                 str(spec),
                 "--out-spec",
@@ -121,6 +123,8 @@ class TestDispatchWorker(unittest.TestCase):
             copy_payload = json.loads(p_copy.stdout)
             self.assertIn("# Read-Only Fence", copy_payload["spec_preview"])
             self.assertIn("# Unslop", copy_payload["spec_preview"])
+            self.assertNotIn("disable-model-invocation", copy_payload["spec_preview"])
+            self.assertNotIn("Rule numbers are stable ids", copy_payload["spec_preview"])
 
 
 if __name__ == "__main__":

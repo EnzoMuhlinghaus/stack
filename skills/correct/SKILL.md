@@ -14,9 +14,10 @@ so a change that looks right from one file is right for the whole repo.
 
 ## Find the mistake classes
 
-Read recent commits, reverts, review comments, `AGENTS.md`, and comments that
-explain workarounds. Group the mistakes into classes. A class counts once it has
-happened twice.
+Read recent commits, reverts, review comments, `AGENTS.md`, comments that
+explain workarounds, and any open harness friction items from
+`~/.agents/skills/zoz-mode/scripts/needs-you list --kind friction`. Group the
+mistakes into classes. A class counts once it has happened twice.
 
 ## Fix each class at the highest level that works
 
@@ -48,8 +49,9 @@ mistake and add the rule. If the rule was already there and nothing enforces it,
 that is a repeat, so fix it at the highest level in the same change. Drop a rule
 once its mistake cannot happen.
 
-Hand the mechanical part to one Orca worker when it is bounded, and keep the
-judgement yourself.
+Hand the mechanical part to one Orca worker when it is bounded and large enough
+to repay writing the spec (see `zoz-mode` Delegation); do smaller fixes
+yourself. Keep the judgement yourself.
 
 **Reply:** each class with its evidence, the level you picked, and why a higher
 level did not work.

@@ -12,11 +12,15 @@ role and effort limits). Read its `worker_done` before building on its work.
 
 ## Verify the worker yourself
 
-Do not trust the report. Read the full diff, run the checks yourself, and
-spot-check every citation. If the repo has a `verify-<app>` skill, run it to
-prove user-visible behavior. A worker that says tests pass without output has
-proven nothing. If the diff grew past the issue, or the spec was wrong, cut it
-back before review.
+Always read the full diff before building on a worker's output. For `pi`
+workers, do not trust the report: run the checks yourself and spot-check every
+citation. For frontier workers (Claude or Gemini), accept deterministic CI or
+`verify-<app>` output they ran unless there is a gap or contradiction. If the
+repo has a `verify-<app>` skill and user-visible behavior is not yet proven,
+run it. A worker that says tests pass without output has proven nothing. If the
+diff grew past the issue, or the spec was wrong, cut it back before review. Log
+any `FRICTION:` lines the worker reported with `scripts/needs-you add --kind
+friction`.
 
 ## Loop review
 
@@ -41,4 +45,4 @@ it cleanly while you move on to unblocked issues.
 
 Once the PR merges, run `scripts/worktree-audit --path <worktree>` and close the
 worker's worktree only when it classifies as `safe`. Report the PR link, the
-worker's model, and what you verified yourself.
+worker's model (and usage if exposed), and what you verified yourself.

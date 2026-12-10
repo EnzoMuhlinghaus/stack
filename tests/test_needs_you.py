@@ -121,6 +121,55 @@ class TestNeedsYou(unittest.TestCase):
             )
             self.assertEqual(p_nomain.returncode, 2)
 
+    def test_friction_kind_is_non_blocking_and_isolated_from_human_list(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            q = Path(tmp) / "needs-you.json"
+
+            p_bad = run_ny(
+                q,
+                "add",
+                "--source",
+                "epic-9",
+                "--kind",
+                "friction",
+                "--title",
+                "Stale selector in verify-web",
+                "--main",
+                "orca_session_id:main-1",
+                "--notify",
+                "--dry-run",
+            )
+            self.assertEqual(p_bad.returncode, 2)
+            self.assertIn("cannot use --notify", p_bad.stderr)
+
+            p_add = run_ny(
+                q,
+                "add",
+                "--source",
+                "epic-9",
+                "--kind",
+                "friction",
+                "--title",
+                "Stale selector in verify-web",
+                "--evidence",
+                "verify-web failed on #submit-btn",
+                "--json",
+            )
+            self.assertEqual(p_add.returncode, 0, msg=p_add.stderr)
+
+            p_human = run_ny(q, "list", "--open")
+            self.assertEqual(p_human.returncode, 0)
+            self.assertIn("all clear", p_human.stdout)
+
+            p_fric = run_ny(q, "list", "--kind", "friction", "--json")
+            self.assertEqual(p_fric.returncode, 0, msg=p_fric.stderr)
+            fric_items = json.loads(p_fric.stdout)["items"]
+            self.assertEqual(len(fric_items), 1)
+            self.assertEqual(fric_items[0]["kind"], "friction")
+
+            p_inc = run_ny(q, "list", "--include-friction", "--json")
+            self.assertEqual(len(json.loads(p_inc.stdout)["items"]), 1)
+
 
 if __name__ == "__main__":
     unittest.main()

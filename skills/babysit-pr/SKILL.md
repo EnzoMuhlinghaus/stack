@@ -38,9 +38,11 @@ unresolved threads, PR closed), and 2 on bad input.
 - `green`: required checks only.
 - `any-change`: exit on the first event.
 
-In Claude Code, run it with the Monitor tool (`timeout_ms: 3600000`), so each
-line wakes you. Without a monitor, run it as one background command. Never
-start it with `&` inside a shell call: that leaves an orphan watcher.
+In Claude Code, run it with the Monitor tool (`timeout_ms: 1800000`, the
+30-minute Monitor cap), so each line wakes you; re-arm `pr-wait` if the monitor
+expires before the PR settles. Without a monitor, run it as one background
+command. Never start it with `&` inside a shell call: that leaves an orphan
+watcher.
 
 Start it again after you push, after you handle an exit 1, and after a resume.
 It remembers what it already reported, so nothing that arrived in between is
@@ -77,10 +79,11 @@ A bot finding is a hypothesis. For each one:
 
 1. Reproduce the mechanism against the source.
 2. If there is a real gap, fix it, even when the bot's stated mechanism is
-   wrong. Add a regression test and prove it fails without the fix: back up
-   the fixed file with `cp`, restore the old code, run the test, then restore
-   the backup. Never use `git checkout --` for this, because it discards
-   uncommitted edits.
+   wrong. Write a regression test first and confirm it fails before applying
+   the fix, then apply the fix and confirm it passes. (If you already edited
+   the code first, back up the fixed file with `cp` outside the repo, restore
+   the old code, run the test, and restore the backup; never use
+   `git checkout --`, because it discards uncommitted edits.)
 3. Reply in the finding's thread with the fix and the evidence, or with a
    written reason when you decline it.
 4. Resolve the thread only after the reply is posted.
