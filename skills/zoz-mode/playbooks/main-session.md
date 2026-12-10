@@ -15,7 +15,9 @@ from noisy **Orchestrators**.
 
 After the user agrees to a batch (from `playbooks/epic-kickoff.md`), write a
 focused workstream spec outside the repo and launch a dedicated Orchestrator as
-a supervised sub-worker of the Main Session:
+a supervised sub-worker of the Main Session. Create its worktree as a child of
+yours (`orca worktree create --name epic-42 --parent-worktree active --json`),
+and pass `--parent <selector>` to `dispatch-worker` if a worktree is parentless:
 
 ```bash
 ~/.agents/skills/zoz-mode/scripts/dispatch-worker \

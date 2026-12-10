@@ -90,8 +90,10 @@ an extra orchestrator layer.
 Delegate whenever it is cheaper than doing the work yourself, and you may
 delegate without asking. Launch every worker with `scripts/dispatch-worker`,
 which prepends `worker.md` (`orchestrator.md` for `--role orchestrator`) and
-exits 2 on two rules only: `pi` for `--role visual`, and a Claude effort above
-`high`. It does not check the other model and effort choices below, so pick
+exits 2 on three rules only: `pi` for `--role visual`, a Claude effort above
+`high`, and a parentless worktree in your own repo (`--parent <selector>` sets
+one, `--no-parent` accepts unrelated work; worktrees in other repos launch
+as-is). It does not check the other model and effort choices below, so pick
 them yourself:
 
 - **Orchestrator (sub-worker of Main Session)**: `claude` (`claude-opus-5-5`,
@@ -145,7 +147,9 @@ it stopped:
 Paths resolve under `~/.agents/skills/`:
 
 - `zoz-mode/scripts/dispatch-worker`: Orca worker launcher with `worker.md` /
-  `orchestrator.md` injection, UTC time-box clocks, and model/effort guardrails.
+  `orchestrator.md` injection, UTC time-box clocks, model/effort guardrails, and
+  Orca-child enforcement (a same-repo `--worktree` must have a
+  `parentWorktreeId`; `--parent <selector>` sets one).
 - `zoz-mode/scripts/needs-you`: append-safe human-action queue (`action`,
   `decision`, `review`) connecting noisy orchestrators to the calm Main Session,
   plus non-blocking `--kind friction` logging for `correct` and `reflect`.
