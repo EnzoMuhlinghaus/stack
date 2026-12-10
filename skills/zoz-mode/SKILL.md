@@ -91,10 +91,10 @@ Delegate whenever it is cheaper than doing the work yourself, and you may
 delegate without asking. Launch every worker with `scripts/dispatch-worker`,
 which prepends `worker.md` (`orchestrator.md` for `--role orchestrator`) and
 exits 2 on three rules only: `pi` for `--role visual`, a Claude effort above
-`high`, and a parentless worktree in your own repo (`--parent <selector>` sets
-one, `--no-parent` accepts unrelated work; worktrees in other repos launch
-as-is). It does not check the other model and effort choices below, so pick
-them yourself:
+`high`, and a parentless worktree in your own repo that is not your own
+worktree (`--parent <selector>` sets one, `--no-parent` accepts unrelated work;
+worktrees in other repos launch as-is). It does not check the other model and
+effort choices below, so pick them yourself:
 
 - **Orchestrator (sub-worker of Main Session)**: `claude` (`claude-opus-5-5`,
   `--effort medium` by default; use `--effort high` only for unusually complex

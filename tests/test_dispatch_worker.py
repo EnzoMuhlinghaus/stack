@@ -297,6 +297,33 @@ class TestDispatchWorker(unittest.TestCase):
             self.assertEqual(calls(log, "worktree set"), [])
             self.assertEqual(len(launch_calls(log)), 1)
 
+    def test_selector_resolving_to_caller_worktree_is_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            selector = f"path:{CALLER_ID.split('::', 1)[1]}"
+            shows = {
+                "current": worktree_payload(CALLER_ID, None),
+                selector: worktree_payload(CALLER_ID, None),
+            }
+
+            proc = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", selector, "--dry-run"),
+                orca_bin=orca,
+                log=log,
+                shows=shows,
+            )
+
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            parent = json.loads(proc.stdout)["parent"]
+            self.assertEqual(parent["status"], "caller-worktree")
+            self.assertEqual(calls(log, "worktree set"), [])
+
+            proc = run_dispatch(*dispatch_args(tmp_path, "--worktree", selector), orca_bin=orca, log=log, shows=shows)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(len(launch_calls(log)), 1)
+
     def test_no_parent_escape_hatch_launches(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             tmp_path = Path(tmp)
