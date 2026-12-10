@@ -113,7 +113,7 @@ dependencies:
 
 | Script | Prose rule replaced | Contract |
 |---|---|---|
-| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, worker invariants, effort caps, no `pi` on UI | Injects `worker.md` / `orchestrator.md` / stripped `unslop` and UTC time-box clocks; exits `2` on `pi` for visual or Claude effort above `high` |
+| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, worker invariants, effort caps, no `pi` on UI, Orca-child worktrees | Injects `worker.md` / `orchestrator.md` / stripped `unslop` and UTC time-box clocks; exits `2` on `pi` for visual, Claude effort above `high`, or a parentless same-repo `--worktree` (`--parent` sets one) |
 | [`skills/zoz-mode/scripts/needs-you`](skills/zoz-mode/scripts/needs-you) | Buried human asks in orchestrator logs and lost harness friction | File-locked JSON queue (`add`, `list`, `resolve`, `clear`) with `--notify` / `--reply` Orca mail and non-blocking `--kind friction` logging |
 | [`skills/leaving-pr-comments/scripts/gh-post`](skills/leaving-pr-comments/scripts/gh-post) | Attribution callout, secret checks, em-dash ban | Exits `2` on `U+2014` or secret patterns; prepends GitHub NOTE callout on comments and replies |
 | [`skills/babysit-pr/scripts/pr-wait`](skills/babysit-pr/scripts/pr-wait) | Manual `gh` polling loops | Single-lock PR watcher backed by unit-tested [`pr_wait_policy.py`](skills/babysit-pr/scripts/pr_wait_policy.py); exits `0` ready, `1` action needed, `2` bad input |

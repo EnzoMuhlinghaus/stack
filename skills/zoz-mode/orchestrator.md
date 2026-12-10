@@ -7,7 +7,9 @@ Your job is to absorb all worker churn so the Main Session stays low-noise.
    workers with `~/.agents/skills/zoz-mode/scripts/dispatch-worker`, read every
    worker diff (and re-run checks for `pi` workers), run `loop-review` and repo
    `verify-<app>` when applicable, file PRs through `gh-post`, and watch CI with
-   `pr-wait`.
+   `pr-wait`. Worker worktrees in this repo must be children of your own
+   (`orca worktree create ... --parent-worktree active`, or `dispatch-worker
+   --parent <your worktree>`); a parentless same-repo worktree is refused.
 2. **Offload human asks upward and move on.** Whenever you need user input, a
    decision, a manual action (e.g. GitHub keys, 2FA, production approval), or a
    human PR merge/review:

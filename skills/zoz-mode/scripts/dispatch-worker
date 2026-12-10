@@ -8,6 +8,10 @@ Replaces repeated prose in delegation specs by:
       * Visual work never uses pi (exit 2).
       * Claude workers never exceed `high` effort (exit 2).
       * Every launch goes through Orca (never raw `pi -p`, `agy -p`, `claude -p`).
+      * A target worktree in the caller's own repo must be an Orca child
+        (`parentWorktreeId` set); otherwise exit 2 unless `--parent` (set it)
+        or `--no-parent` (unrelated same-repo work) is given. A target in
+        another repo is top-level by design and launches as-is.
 """
 
 from __future__ import annotations
@@ -16,6 +20,7 @@ import argparse
 import datetime as dt
 import json
 import os
+import shlex
 import subprocess
 import sys
 import tempfile
@@ -30,6 +35,7 @@ UNSLOP_RULES = SKILLS_ROOT / "unslop" / "SKILL.md"
 
 ROLES = ("worker", "visual", "reviewer", "copywriter", "orchestrator")
 CLAUDE_FORBIDDEN_EFFORTS = {"xhigh", "max", "ultracode"}
+CALLER_WORKTREE_SELECTORS = {"current", "active"}
 
 READ_ONLY_FENCE = """# Read-Only Fence
 
@@ -66,6 +72,175 @@ def validate_policy(role: str, agent: str, effort: str | None) -> list[str]:
     if agent_l in ("claude", "claude-agent-teams") and effort and effort.lower() in CLAUDE_FORBIDDEN_EFFORTS:
         errors.append(f"Claude workers cannot use --effort {effort}; max allowed is high (switch model instead)")
     return errors
+
+
+class OrcaError(Exception):
+    """An `orca` call failed or returned something dispatch-worker cannot read."""
+
+
+def targets_caller_worktree(selector: str) -> bool:
+    return selector.strip().lower() in CALLER_WORKTREE_SELECTORS
+
+
+def orca_args(args: argparse.Namespace) -> list[str]:
+    """Address the paired server named by --on, if any."""
+    return ["--environment", args.on] if args.on else []
+
+
+def show_command(selector: str, environment: str = "") -> list[str]:
+    cmd = [resolve_orca_bin(), "worktree", "show", "--worktree", selector, "--json"]
+    if environment:
+        cmd += ["--environment", environment]
+    return cmd
+
+
+def set_parent_command(args: argparse.Namespace) -> list[str]:
+    return [
+        resolve_orca_bin(),
+        "worktree",
+        "set",
+        "--worktree",
+        args.worktree,
+        "--parent-worktree",
+        args.parent,
+        "--json",
+        *orca_args(args),
+    ]
+
+
+def set_parent_fix(args: argparse.Namespace) -> str:
+    tokens = [resolve_orca_bin(), "worktree", "set", "--worktree", shlex.quote(args.worktree)]
+    tokens += ["--parent-worktree", "<selector>"]
+    if args.on:
+        tokens += ["--environment", args.on]
+    return " ".join(tokens)
+
+
+def run_orca_json(cmd: list[str]) -> dict:
+    proc = subprocess.run(cmd, capture_output=True, text=True)
+    rendered = " ".join(cmd)
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout).strip() or f"exit {proc.returncode}"
+        raise OrcaError(f"{rendered} failed: {detail}")
+    try:
+        payload = json.loads(proc.stdout)
+    except json.JSONDecodeError as exc:
+        raise OrcaError(f"{rendered} did not return JSON: {exc}") from exc
+    if not isinstance(payload, dict):
+        raise OrcaError(f"{rendered} did not return a JSON object")
+    if payload.get("ok") is False:
+        error = payload.get("error")
+        code = error.get("code") if isinstance(error, dict) else None
+        message = error.get("message") if isinstance(error, dict) else None
+        detail = f"{code}: {message}" if code and message else (message or code or json.dumps(payload))
+        raise OrcaError(f"{rendered} failed: {detail}")
+    return payload
+
+
+def show_worktree(selector: str, environment: str = "") -> dict:
+    cmd = show_command(selector, environment)
+    payload = run_orca_json(cmd)
+    result = payload.get("result")
+    worktree = result.get("worktree") if isinstance(result, dict) else None
+    if not isinstance(worktree, dict):
+        raise OrcaError(f"{' '.join(cmd)} did not return a worktree object")
+    return worktree
+
+
+def repo_keys(worktree: dict) -> set[str]:
+    """Identity of the repo a worktree belongs to.
+
+    projectId is stable across paired servers; repoId and the `<repo-id>::<path>`
+    id prefix cover Orca responses that omit it.
+    """
+    keys: set[str] = set()
+    for field in ("projectId", "repoId"):
+        value = worktree.get(field)
+        if isinstance(value, str) and value:
+            keys.add(value)
+    prefix = str(worktree.get("id") or "").split("::", 1)[0]
+    if prefix:
+        keys.add(prefix)
+    return keys
+
+
+def check_parent(args: argparse.Namespace) -> tuple[int, dict]:
+    """Refuse or repair a parentless same-repo target worktree before launching.
+
+    Returns (exit_code, report). A non-zero exit_code means do not launch.
+    Current/active target the caller's own worktree, so they are exempt, and a
+    target in another repo is top-level by design, so it is exempt too.
+    """
+    report: dict = {
+        "worktree": args.worktree,
+        "status": "skipped",
+        "parent_worktree_id": None,
+        "repo": "unknown",
+    }
+    if targets_caller_worktree(args.worktree):
+        report["reason"] = "caller worktree: no parent check"
+        return 0, report
+
+    try:
+        worktree = show_worktree(args.worktree, args.on)
+    except OrcaError as exc:
+        print(f"dispatch-worker: {exc}", file=sys.stderr)
+        report["status"] = "lookup-failed"
+        report["error"] = str(exc)
+        return 2, report
+
+    parent_id = worktree.get("parentWorktreeId")
+    report["worktree"] = worktree.get("id") or args.worktree
+    report["parent_worktree_id"] = parent_id
+    if parent_id:
+        report["status"] = "already-parented"
+        return 0, report
+
+    try:
+        caller = show_worktree("current")
+    except OrcaError as exc:
+        print(f"dispatch-worker: cannot read the caller's own worktree: {exc}", file=sys.stderr)
+        report["status"] = "caller-lookup-failed"
+        report["error"] = str(exc)
+        return 2, report
+
+    if not (repo_keys(caller) & repo_keys(worktree)):
+        report["status"] = "cross-repo"
+        report["repo"] = "different"
+        return 0, report
+
+    report["repo"] = "same"
+    if args.no_parent:
+        report["status"] = "no-parent-accepted"
+        return 0, report
+
+    if not args.parent:
+        name = worktree.get("displayName") or args.worktree
+        print(
+            f"dispatch-worker: worktree '{name}' has no Orca parent (parentWorktreeId is null); "
+            f"fix: {set_parent_fix(args)}, or pass dispatch-worker --parent <selector>, "
+            "or --no-parent only for genuinely unrelated work",
+            file=sys.stderr,
+        )
+        report["status"] = "refused"
+        return 2, report
+
+    cmd = set_parent_command(args)
+    report["set_command"] = cmd
+    if args.dry_run:
+        report["status"] = "would-set"
+        return 0, report
+
+    try:
+        run_orca_json(cmd)
+    except OrcaError as exc:
+        print(f"dispatch-worker: {exc}", file=sys.stderr)
+        report["status"] = "set-failed"
+        report["error"] = str(exc)
+        return 2, report
+    print(f"dispatch-worker: set parent of worktree '{args.worktree}' to '{args.parent}'", file=sys.stderr)
+    report["status"] = "set"
+    return 0, report
 
 
 def compose_spec(role: str, user_spec: str, time_box: int | None) -> str:
@@ -123,6 +298,17 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--role", choices=ROLES, default="worker", help="Worker role (default: worker)")
     parser.add_argument("--spec-file", required=True, help="Path to the task spec file outside the repo")
     parser.add_argument("--worktree", default="current", help="Orca worktree selector (default: current)")
+    parent_group = parser.add_mutually_exclusive_group()
+    parent_group.add_argument(
+        "--parent",
+        default="",
+        help="Parent worktree selector to set when --worktree is a parentless worktree in the caller's repo",
+    )
+    parent_group.add_argument(
+        "--no-parent",
+        action="store_true",
+        help="Accept a parentless worktree in the caller's repo for genuinely unrelated work",
+    )
     parser.add_argument("--agent", default="pi", help="Orca agent id (default: pi)")
     parser.add_argument("--model", default="", help="Model id (optional)")
     parser.add_argument("--effort", default="", help="Effort level (optional)")
@@ -150,6 +336,12 @@ def main(argv: Sequence[str] | None = None) -> int:
         print(f"dispatch-worker: spec file not found: {spec_src}", file=sys.stderr)
         return 2
 
+    parent_exit, parent_report = check_parent(args)
+    if parent_exit != 0:
+        if args.dry_run:
+            print(json.dumps({"parent": parent_report}, indent=2))
+        return parent_exit
+
     composed = compose_spec(args.role, spec_src.read_text(encoding="utf-8"), args.time_box)
     if args.out_spec:
         out_path = Path(args.out_spec)
@@ -165,7 +357,8 @@ def main(argv: Sequence[str] | None = None) -> int:
 
     cmd = build_orca_command(args, str(out_path))
     if args.dry_run:
-        print(json.dumps({"spec_file": str(out_path), "command": cmd, "spec_preview": composed}, indent=2))
+        payload = {"parent": parent_report, "spec_file": str(out_path), "command": cmd, "spec_preview": composed}
+        print(json.dumps(payload, indent=2))
         return 0
 
     proc = subprocess.run(cmd)

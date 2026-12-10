@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -10,9 +11,89 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DISPATCH = ROOT / "skills" / "zoz-mode" / "scripts" / "dispatch-worker"
 
+FAKE_ORCA = '''#!/usr/bin/env python3
+import json, os, sys
 
-def run_dispatch(*args: str) -> subprocess.CompletedProcess[str]:
-    return subprocess.run([sys.executable, str(DISPATCH), *args], capture_output=True, text=True)
+argv = sys.argv[1:]
+with open(os.environ["FAKE_ORCA_LOG"], "a", encoding="utf-8") as fh:
+    fh.write(" ".join(argv) + "\\n")
+
+
+def flag(name):
+    if name in argv:
+        idx = argv.index(name)
+        if idx + 1 < len(argv):
+            return argv[idx + 1]
+    return None
+
+
+if argv[:2] == ["worktree", "show"]:
+    payloads = json.loads(os.environ["FAKE_ORCA_SHOW"])
+    print(json.dumps(payloads[flag("--worktree")]))
+    sys.exit(0)
+
+print(json.dumps({"ok": True, "result": {}}))
+'''
+
+CALLER_ID = "repo-caller::/home/me/caller"
+SAME_REPO_ID = "repo-caller::/home/me/feat-85"
+OTHER_REPO_ID = "repo-hoardy::/home/me/feat-88"
+
+
+def worktree_payload(worktree_id: str, parent: str | None, project: str = "github:me/stack") -> dict:
+    return {
+        "ok": True,
+        "result": {
+            "worktree": {
+                "id": worktree_id,
+                "repoId": worktree_id.split("::", 1)[0],
+                "projectId": project,
+                "displayName": worktree_id.rsplit("/", 1)[-1],
+                "parentWorktreeId": parent,
+            }
+        },
+    }
+
+
+def run_dispatch(
+    *args: str, orca_bin: Path | None = None, log: Path | None = None, shows: dict | None = None
+) -> subprocess.CompletedProcess[str]:
+    env = {**os.environ}
+    if orca_bin is not None:
+        env["ORCA_CLI_COMMAND"] = str(orca_bin)
+    if log is not None:
+        env["FAKE_ORCA_LOG"] = str(log)
+    if shows is not None:
+        env["FAKE_ORCA_SHOW"] = json.dumps(shows)
+    return subprocess.run([sys.executable, str(DISPATCH), *args], capture_output=True, text=True, env=env)
+
+
+def write_fake_orca(tmp: Path) -> tuple[Path, Path]:
+    bin_path = tmp / "orca"
+    bin_path.write_text(FAKE_ORCA, encoding="utf-8")
+    bin_path.chmod(0o755)
+    return bin_path, tmp / "orca.log"
+
+
+def dispatch_args(tmp: Path, *extra: str) -> tuple[str, ...]:
+    spec = tmp / "spec.md"
+    if not spec.exists():
+        spec.write_text("Target: src/app.ts\n", encoding="utf-8")
+    return ("--spec-file", str(spec), "--out-spec", str(tmp / "composed.md"), "--task-title", "Fix bug", *extra)
+
+
+def log_lines(log: Path) -> list[str]:
+    if not log.exists():
+        return []
+    return [line for line in log.read_text(encoding="utf-8").splitlines() if line]
+
+
+def calls(log: Path, prefix: str) -> list[str]:
+    return [line for line in log_lines(log) if line.startswith(prefix)]
+
+
+def launch_calls(log: Path) -> list[str]:
+    return calls(log, "orchestration worker-start")
 
 
 class TestDispatchWorker(unittest.TestCase):
@@ -125,6 +206,164 @@ class TestDispatchWorker(unittest.TestCase):
             self.assertIn("# Unslop", copy_payload["spec_preview"])
             self.assertNotIn("disable-model-invocation", copy_payload["spec_preview"])
             self.assertNotIn("Rule numbers are stable ids", copy_payload["spec_preview"])
+
+    def test_parentless_same_repo_worktree_refuses(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            shows = {
+                "current": worktree_payload(CALLER_ID, None),
+                "feat-85": worktree_payload(SAME_REPO_ID, None),
+            }
+
+            proc = run_dispatch(*dispatch_args(tmp_path, "--worktree", "feat-85"), orca_bin=orca, log=log, shows=shows)
+
+            self.assertEqual(proc.returncode, 2, msg=proc.stderr)
+            self.assertIn("has no Orca parent", proc.stderr)
+            self.assertIn("orca worktree set --worktree feat-85 --parent-worktree <selector>", proc.stderr)
+            self.assertIn("--no-parent", proc.stderr)
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(launch_calls(log), [])
+
+    def test_parent_flag_sets_parent_then_launches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            shows = {
+                "current": worktree_payload(CALLER_ID, None),
+                "feat-85": worktree_payload(SAME_REPO_ID, None),
+            }
+
+            proc = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", "feat-85", "--parent", "epic-42", "--on", "builder"),
+                orca_bin=orca,
+                log=log,
+                shows=shows,
+            )
+
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            lines = log_lines(log)
+            set_calls = calls(log, "worktree set")
+            self.assertEqual(len(set_calls), 1)
+            self.assertIn("--parent-worktree epic-42", set_calls[0])
+            self.assertIn("--environment builder", set_calls[0])
+            show_calls = calls(log, "worktree show")
+            self.assertEqual(len(show_calls), 2)
+            self.assertIn("--environment builder", show_calls[0])
+            self.assertNotIn("--environment", show_calls[1])
+            self.assertEqual(len(launch_calls(log)), 1)
+            self.assertLess(lines.index(show_calls[0]), lines.index(set_calls[0]))
+            self.assertLess(lines.index(set_calls[0]), lines.index(launch_calls(log)[0]))
+
+    def test_already_parented_worktree_launches_without_set(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            parent = "repo-caller::/home/me/epic-42"
+            shows = {
+                "current": worktree_payload(CALLER_ID, None),
+                "feat-85": worktree_payload(SAME_REPO_ID, parent),
+            }
+
+            proc = run_dispatch(*dispatch_args(tmp_path, "--worktree", "feat-85"), orca_bin=orca, log=log, shows=shows)
+
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(len(launch_calls(log)), 1)
+
+    def test_cross_repo_worktree_is_exempt(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            shows = {
+                "current": worktree_payload(CALLER_ID, None, project="github:me/stack"),
+                "feat-88": worktree_payload(OTHER_REPO_ID, None, project="github:me/other"),
+            }
+
+            proc = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", "feat-88", "--dry-run"),
+                orca_bin=orca,
+                log=log,
+                shows=shows,
+            )
+
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            parent = json.loads(proc.stdout)["parent"]
+            self.assertEqual(parent["status"], "cross-repo")
+            self.assertEqual(calls(log, "worktree set"), [])
+
+            proc = run_dispatch(*dispatch_args(tmp_path, "--worktree", "feat-88"), orca_bin=orca, log=log, shows=shows)
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(len(launch_calls(log)), 1)
+
+    def test_no_parent_escape_hatch_launches(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            shows = {
+                "current": worktree_payload(CALLER_ID, None),
+                "feat-85": worktree_payload(SAME_REPO_ID, None),
+            }
+
+            proc = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", "feat-85", "--no-parent"), orca_bin=orca, log=log, shows=shows
+            )
+
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(len(launch_calls(log)), 1)
+
+            both = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", "feat-85", "--no-parent", "--parent", "epic-42"),
+                orca_bin=orca,
+                log=log,
+                shows=shows,
+            )
+            self.assertEqual(both.returncode, 2)
+            self.assertIn("not allowed with argument", both.stderr)
+
+    def test_current_skips_worktree_lookup(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+
+            proc = run_dispatch(*dispatch_args(tmp_path), orca_bin=orca, log=log, shows={})
+
+            self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+            self.assertEqual(calls(log, "worktree show"), [])
+            self.assertEqual(len(launch_calls(log)), 1)
+
+    def test_dry_run_reports_parent_check_without_setting(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            orca, log = write_fake_orca(tmp_path)
+            shows = {
+                "current": worktree_payload(CALLER_ID, None),
+                "feat-85": worktree_payload(SAME_REPO_ID, None),
+            }
+
+            refused = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", "feat-85", "--dry-run"), orca_bin=orca, log=log, shows=shows
+            )
+            self.assertEqual(refused.returncode, 2)
+            self.assertEqual(json.loads(refused.stdout)["parent"]["status"], "refused")
+            self.assertIn("has no Orca parent", refused.stderr)
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(launch_calls(log), [])
+
+            repaired = run_dispatch(
+                *dispatch_args(tmp_path, "--worktree", "feat-85", "--parent", "epic-42", "--dry-run"),
+                orca_bin=orca,
+                log=log,
+                shows=shows,
+            )
+            self.assertEqual(repaired.returncode, 0, msg=repaired.stderr)
+            parent = json.loads(repaired.stdout)["parent"]
+            self.assertEqual(parent["status"], "would-set")
+            self.assertIn("--parent-worktree", parent["set_command"])
+            self.assertEqual(calls(log, "worktree set"), [])
+            self.assertEqual(launch_calls(log), [])
 
 
 if __name__ == "__main__":
