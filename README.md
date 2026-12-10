@@ -34,6 +34,19 @@ To keep a checkout up to date automatically, add a cron job:
 */15 * * * * git -C ~/dev/stack pull --ff-only -q && ~/dev/stack/install.sh >/dev/null
 ```
 
+## Requirements
+
+- **macOS or Linux** with `git` and `python3` (3.9+) for `install.sh`, the
+  guardrail scripts, and `./scripts/check-stack`.
+- **Authenticated [GitHub CLI](https://cli.github.com) (`gh`)** for PR and
+  worktree-audit workflows (`file-pr`, `babysit-pr`, `takeover`, `gh-post`).
+- **[Orca](https://github.com/stablyai/orca)** for multi-agent orchestration,
+  managed worktrees, and live app verification (`zoz-mode`, `loop-review`,
+  `create-verification-skill`).
+- **Agent harnesses** for whichever roles you configure in `zoz-mode`
+  (defaults use [Claude Code](https://claude.com/claude-code), Antigravity,
+  and [pi](https://github.com/earendil-works/pi)).
+
 ## How `zoz-mode` (it's me!) works
 
 Talking directly to an agent that spawns dozens of workers buries real human
@@ -177,13 +190,6 @@ Each target repository keeps its own settings, such as review bots, in its
 ```markdown
 Review bots: gating `my-gating-bot`, advisory `my-advisory-bot`
 ```
-
-## Requirements
-
-- Authenticated [GitHub CLI](https://cli.github.com) (`gh`).
-- `python3` (3.10+) for the guardrail scripts and test suite.
-- [Orca](https://github.com/stablyai/orca) and [pi](https://github.com/earendil-works/pi)
-  for managed worktrees, orchestrators, and workers.
 
 ## License
 
