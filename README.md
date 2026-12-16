@@ -74,7 +74,7 @@ flowchart TD
     Orch -->|"needs-you add --notify"| Queue["scripts/needs-you (locked human-action queue)"]
     Queue -->|"needs-you list --open"| Main
     Main -->|"needs-you resolve --reply"| Orch
-    Orch -->|"dispatch-worker --role worker"| Pi["Tier 3: Coding workers (pi, DeepSeek v4.1 Flash)"]
+    Orch -->|"dispatch-worker --role worker"| Pi["Tier 3: Coding workers (pi, DeepSeek v4.1 Flash Fast)"]
     Orch -->|"dispatch-worker --role visual"| Vis["Tier 3: Visual workers (Claude Sonnet or Opus)"]
     Orch -->|"dispatch-worker --role reviewer / copywriter"| Rev["Tier 3: Read-only specialists (Gemini 4 Neon)"]
     Orch --> Gates["Guardrails: gh-post, pr-wait, worktree-audit, log.sh, verify-app"]
@@ -90,7 +90,7 @@ and enforces hard exit-2 rules before calling `orca orchestration worker-start`:
 |---|---|---|---|
 | Main Session | Claude Code or Antigravity (`gemini-4-neon`) | `high` | Stays low-noise via `playbooks/main-session.md` |
 | Orchestrator | `claude` (`claude-opus-5-5`) | `medium` (`high` for complex epics) | `--role orchestrator` injects `orchestrator.md` |
-| Coding worker | `pi` (`opencode-go/deepseek-v4.1-flash`) | `low` / `medium` / `max` | `--role worker` injects `worker.md` |
+| Coding worker | `pi` (`opencode-go/deepseek-v4.1-flash-fast`) | `low` / `medium` / `max` | `--role worker` injects `worker.md` |
 | Visual worker | `claude` (`sonnet` screenshots, `opus` design) | `<= high` | Exits `2` on `pi` or Claude effort above `high` (`xhigh`, `max`, `ultracode`) |
 | Loop reviewer | `antigravity` (`gemini-4-neon`) | `high` | `--role reviewer` adds read-only fence |
 | Copywriter (large passes) | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` adds read-only fence and injects `unslop` (frontmatter stripped) |
