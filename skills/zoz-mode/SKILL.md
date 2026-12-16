@@ -100,7 +100,7 @@ effort choices below, so pick them yourself:
   `--effort medium` by default; use `--effort high` only for unusually complex
   or high-risk epics) via `dispatch-worker --role orchestrator`. Use Sonnet
   `high` only for pure mechanical sweep epics.
-- **Default worker**: `pi` (`opencode-go/deepseek-v4.1-flash`) via Orca.
+- **Default worker**: `pi` (`opencode-go/deepseek-v4.1-flash-fast`) via Orca.
   Effort: `max` for judgement (adapters, money, security, hard debugging),
   `medium` for bounded investigations, `low` for mechanical work.
 - **Delegate**: bounded investigations, mechanical edits, sweeps across files,
