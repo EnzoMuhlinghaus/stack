@@ -1,11 +1,15 @@
 #!/usr/bin/env python3
-"""gh-post: guardrailed GitHub CLI wrapper for PRs and comments.
+"""gh-post: guardrailed GitHub CLI wrapper for PRs, comments, and merges.
 
-Enforces three rules mechanically before calling `gh`:
+Enforces rules mechanically before calling `gh`:
   1. Em-dash ban: rejects U+2014 in title or body (exit 2).
   2. Secret scan: rejects common token/key patterns without printing secrets (exit 2).
-  3. Attribution callout: prepends the leaving-pr-comments GitHub NOTE callout
-     for comments and review replies (never for PR descriptions).
+  3. Attribution rules: prepends the leaving-pr-comments GitHub NOTE callout for
+     comments and review replies, rejects duplicate callouts or leading horizontal
+     rules, and rejects comment callouts inside PR descriptions (exit 2).
+  4. Merge gate (`pr-merge`): refuses to merge drafts, non-CLEAN/non-MERGEABLE
+     PRs, pending/failing checks, unresolved review threads, or requested
+     changes, and offers no `--admin` bypass (exit 2).
 """
 
 from __future__ import annotations
@@ -34,6 +38,22 @@ SECRET_PATTERNS: tuple[tuple[str, re.Pattern[str]], ...] = (
 )
 
 NOTE_HEADER_RE = re.compile(r"^>\s*\[!NOTE\]\s*\n>\s*\U0001f916\s*\*\*", re.MULTILINE)
+HR_LINE_RE = re.compile(r"^\s*(?:---+|\*\*\*+|___+)\s*$")
+CHECK_RANK = {"fail": 4, "cancel": 3, "pending": 2, "pass": 1, "skipping": 0}
+MERGE_GATE_QUERY = """
+query($owner: String!, $name: String!, $number: Int!) {
+  repository(owner: $owner, name: $name) {
+    pullRequest(number: $number) {
+      url state isDraft mergeable mergeStateStatus reviewDecision headRefOid
+      reviewThreads(last: 100) { nodes { isResolved } }
+    }
+  }
+}
+"""
+
+
+def resolve_gh_bin() -> str:
+    return os.environ.get("GH_CLI_COMMAND") or "gh"
 
 
 def find_em_dashes(text: str, label: str) -> list[str]:
@@ -55,6 +75,170 @@ def find_secrets(text: str, label: str) -> list[str]:
 
 def validate_text(text: str, label: str = "body") -> list[str]:
     return [*find_em_dashes(text, label), *find_secrets(text, label)]
+
+
+def validate_pr_description(text: str, label: str = "body") -> list[str]:
+    errors = validate_text(text, label)
+    if NOTE_HEADER_RE.search(text):
+        errors.append(f"{label}: PR descriptions must not contain a comment attribution NOTE callout")
+    return errors
+
+
+def validate_comment_structure(formatted: str, label: str = "body") -> list[str]:
+    errors = validate_text(formatted, label)
+    matches = list(NOTE_HEADER_RE.finditer(formatted))
+    if len(matches) > 1:
+        errors.append(f"{label}: duplicate comment attribution NOTE callout is forbidden")
+    if matches:
+        after_header = formatted[matches[0].end() :]
+        lines = after_header.splitlines()
+        # Skip the rest of the header line and any blank lines before the body starts.
+        rest = lines[1:] if lines else []
+        first_body_line = next((ln for ln in rest if ln.strip()), "")
+        if first_body_line and HR_LINE_RE.match(first_body_line):
+            errors.append(f"{label}: do not place a horizontal rule right below the attribution callout")
+    return errors
+
+
+def parse_pr_target(raw: str, repo: str | None) -> tuple[str, int]:
+    cleaned = raw.strip()
+    url = re.fullmatch(r"https?://github\.com/([^/\s]+/[^/\s]+)/pull/(\d+)(?:[/?#]\S*)?", cleaned)
+    num = re.fullmatch(r"#?(\d+)", cleaned)
+    if url:
+        repo = repo or url.group(1)
+        pr_num = int(url.group(2))
+    elif num:
+        pr_num = int(num.group(1))
+    else:
+        raise ValueError(f"'{raw}' is not a PR number or PR URL")
+    if pr_num <= 0:
+        raise ValueError(f"'{raw}' is not a valid PR number")
+    if not repo:
+        proc = subprocess.run(
+            [resolve_gh_bin(), "repo", "view", "--json", "nameWithOwner", "--jq", ".nameWithOwner"],
+            capture_output=True,
+            text=True,
+        )
+        if proc.returncode != 0 or not proc.stdout.strip():
+            raise ValueError("missing --repo and could not detect GitHub repo from current directory")
+        repo = proc.stdout.strip()
+    if not re.fullmatch(r"[\w.-]+/[\w.-]+", repo):
+        raise ValueError(f"'{repo}' is not owner/name")
+    return repo, pr_num
+
+
+def collapse_checks(rows: list[dict[str, str]]) -> dict[str, str]:
+    collapsed: dict[str, str] = {}
+    for row in rows:
+        name = str(row.get("name", ""))
+        bucket = str(row.get("bucket", "pending"))
+        if name not in collapsed or CHECK_RANK.get(bucket, 2) > CHECK_RANK.get(collapsed[name], 2):
+            collapsed[name] = bucket
+    return collapsed
+
+
+def evaluate_merge_gate(pr_data: dict, checks: dict[str, str]) -> list[str]:
+    errors: list[str] = []
+    state = pr_data.get("state")
+    if state != "OPEN":
+        errors.append(f"PR state is {state}, expected OPEN")
+    if pr_data.get("isDraft"):
+        errors.append("PR is still a draft")
+    mergeable = pr_data.get("mergeable")
+    if mergeable != "MERGEABLE":
+        errors.append(f"PR mergeable is {mergeable}, expected MERGEABLE")
+    merge_state = pr_data.get("mergeStateStatus")
+    if merge_state != "CLEAN":
+        errors.append(f"merge state is {merge_state}, expected CLEAN (fetch/rebase or wait for checks)")
+    if pr_data.get("reviewDecision") == "CHANGES_REQUESTED":
+        errors.append("a human review still requests changes")
+    threads = ((pr_data.get("reviewThreads") or {}).get("nodes")) or []
+    unresolved = sum(1 for t in threads if not t.get("isResolved"))
+    if unresolved:
+        errors.append(f"{unresolved} unresolved review thread(s)")
+    bad_checks = sorted((name, bucket) for name, bucket in checks.items() if bucket in ("fail", "cancel", "pending"))
+    if bad_checks:
+        summary = ", ".join(f"{name}={bucket}" for name, bucket in bad_checks)
+        errors.append(f"checks not green: {summary}")
+    return errors
+
+
+def run_pr_merge(args: argparse.Namespace) -> int:
+    gh_bin = resolve_gh_bin()
+    try:
+        repo, pr_num = parse_pr_target(args.pr, args.repo)
+    except ValueError as exc:
+        print(f"gh-post: {exc}", file=sys.stderr)
+        return 2
+    owner, name = repo.split("/", 1)
+    gql = subprocess.run(
+        [
+            gh_bin,
+            "api",
+            "graphql",
+            "-f",
+            f"query={MERGE_GATE_QUERY}",
+            "-f",
+            f"owner={owner}",
+            "-f",
+            f"name={name}",
+            "-F",
+            f"number={pr_num}",
+        ],
+        capture_output=True,
+        text=True,
+    )
+    if gql.returncode != 0:
+        print(f"gh-post: failed to read {repo}#{pr_num}: {gql.stderr.strip() or gql.stdout.strip()}", file=sys.stderr)
+        return 2
+    try:
+        pr_data = json.loads(gql.stdout)["data"]["repository"]["pullRequest"]
+    except (ValueError, KeyError, TypeError) as exc:
+        print(f"gh-post: malformed PR response for {repo}#{pr_num}: {exc}", file=sys.stderr)
+        return 2
+    if not isinstance(pr_data, dict):
+        print(f"gh-post: pull request {repo}#{pr_num} not found", file=sys.stderr)
+        return 2
+
+    chk = subprocess.run(
+        [gh_bin, "pr", "checks", str(pr_num), "-R", repo, "--json", "name,bucket"],
+        capture_output=True,
+        text=True,
+    )
+    if chk.returncode not in (0, 1, 8):
+        if "no checks reported" not in chk.stderr:
+            print(f"gh-post: failed to read checks for {repo}#{pr_num}: {chk.stderr.strip()}", file=sys.stderr)
+            return 2
+        checks: dict[str, str] = {}
+    elif not chk.stdout.strip():
+        checks = {}
+    else:
+        try:
+            checks = collapse_checks(json.loads(chk.stdout))
+        except ValueError as exc:
+            print(f"gh-post: malformed checks JSON for {repo}#{pr_num}: {exc}", file=sys.stderr)
+            return 2
+
+    gate_errors = evaluate_merge_gate(pr_data, checks)
+    if gate_errors:
+        for err in gate_errors:
+            print(f"gh-post: merge gate refused {repo}#{pr_num}: {err}", file=sys.stderr)
+        return 2
+
+    cmd = [gh_bin, "pr", "merge", str(pr_num), "-R", repo, f"--{args.method}"]
+    if args.delete_branch:
+        cmd.append("--delete-branch")
+    if args.dry_run:
+        payload = {
+            "command": cmd,
+            "head": pr_data.get("headRefOid"),
+            "merge_state": pr_data.get("mergeStateStatus"),
+            "checks": checks,
+        }
+        print(json.dumps(payload, indent=2))
+        return 0
+    proc = subprocess.run(cmd)
+    return proc.returncode
 
 
 def format_comment_body(
@@ -159,12 +343,23 @@ def build_parser() -> argparse.ArgumentParser:
     add_attr_args(p_rep)
     add_body_args(p_rep)
 
+    p_merge = sub.add_parser("pr-merge", help="Merge a PR only after verifying the full merge gate (no --admin bypass)")
+    p_merge.add_argument("pr", help="PR number or URL")
+    p_merge.add_argument("--repo", help="owner/name")
+    p_merge.add_argument("--method", choices=("squash", "merge", "rebase"), default="squash")
+    p_merge.add_argument("--delete-branch", action="store_true", help="Delete remote/local branch after merge")
+    p_merge.add_argument("--dry-run", action="store_true", help="Verify merge gate and print command without merging")
+
     return parser
 
 
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+    gh_bin = resolve_gh_bin()
+
+    if args.command == "pr-merge":
+        return run_pr_merge(args)
 
     if args.command == "check":
         errors: list[str] = []
@@ -180,23 +375,52 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("gh-post: ok")
         return 0
 
+    if args.command == "pr-edit":
+        has_body = args.body is not None or args.body_file is not None
+        if not args.title and not has_body:
+            print("gh-post: pr-edit requires --title and/or --body/--body-file", file=sys.stderr)
+            return 2
+        errors = []
+        if args.title:
+            errors.extend(validate_text(args.title, "title"))
+        raw_body: str | None = None
+        if has_body:
+            try:
+                raw_body = read_body(args.body, args.body_file)
+            except (ValueError, OSError) as exc:
+                print(f"gh-post: {exc}", file=sys.stderr)
+                return 2
+            errors.extend(validate_pr_description(raw_body, "body"))
+        if errors:
+            for err in errors:
+                print(f"gh-post: {err}", file=sys.stderr)
+            return 2
+        cmd = [gh_bin, "pr", "edit", str(args.pr)]
+        if args.title:
+            cmd += ["--title", args.title]
+        if args.repo:
+            cmd += ["-R", args.repo]
+        if raw_body is not None:
+            return run_gh_with_body_file(cmd, raw_body.rstrip() + "\n", dry_run=args.dry_run)
+        if args.dry_run:
+            print(json.dumps({"command": cmd}, indent=2))
+            return 0
+        return subprocess.run(cmd).returncode
+
     try:
         raw_body = read_body(args.body, args.body_file)
     except (ValueError, OSError) as exc:
         print(f"gh-post: {exc}", file=sys.stderr)
         return 2
 
-    errors = validate_text(raw_body, "body")
-    title = getattr(args, "title", None)
-    if title:
-        errors.extend(validate_text(title, "title"))
-    if errors:
-        for err in errors:
-            print(f"gh-post: {err}", file=sys.stderr)
-        return 2
-
     if args.command == "pr-create":
-        cmd = ["gh", "pr", "create", "--title", args.title]
+        errors = validate_pr_description(raw_body, "body")
+        errors.extend(validate_text(args.title, "title"))
+        if errors:
+            for err in errors:
+                print(f"gh-post: {err}", file=sys.stderr)
+            return 2
+        cmd = [gh_bin, "pr", "create", "--title", args.title]
         if args.base:
             cmd += ["--base", args.base]
         if args.head:
@@ -207,34 +431,26 @@ def main(argv: Sequence[str] | None = None) -> int:
             cmd += ["--draft"]
         return run_gh_with_body_file(cmd, raw_body.rstrip() + "\n", dry_run=args.dry_run)
 
-    if args.command == "pr-edit":
-        cmd = ["gh", "pr", "edit", str(args.pr)]
-        if args.title:
-            cmd += ["--title", args.title]
-        if args.repo:
-            cmd += ["-R", args.repo]
-        return run_gh_with_body_file(cmd, raw_body.rstrip() + "\n", dry_run=args.dry_run)
-
     try:
         formatted = format_comment_body(raw_body, args.model, args.user, raw=args.no_attribution)
     except ValueError as exc:
         print(f"gh-post: {exc}", file=sys.stderr)
         return 2
 
-    post_errors = validate_text(formatted, "body")
+    post_errors = validate_comment_structure(formatted, "body")
     if post_errors:
         for err in post_errors:
             print(f"gh-post: {err}", file=sys.stderr)
         return 2
 
     if args.command == "pr-comment":
-        cmd = ["gh", "pr", "comment", str(args.pr)]
+        cmd = [gh_bin, "pr", "comment", str(args.pr)]
         if args.repo:
             cmd += ["-R", args.repo]
         return run_gh_with_body_file(cmd, formatted, dry_run=args.dry_run)
 
     if args.command == "issue-comment":
-        cmd = ["gh", "issue", "comment", str(args.issue)]
+        cmd = [gh_bin, "issue", "comment", str(args.issue)]
         if args.repo:
             cmd += ["-R", args.repo]
         return run_gh_with_body_file(cmd, formatted, dry_run=args.dry_run)
@@ -242,13 +458,13 @@ def main(argv: Sequence[str] | None = None) -> int:
     if args.command == "review-reply":
         endpoint = f"repos/{args.repo}/pulls/{args.pr}/comments/{args.comment_id}/replies"
         if args.dry_run:
-            print(json.dumps({"command": ["gh", "api", endpoint, "-X", "POST", "-F", "body=@<body-file>"], "body": formatted}, indent=2))
+            print(json.dumps({"command": [gh_bin, "api", endpoint, "-X", "POST", "-F", "body=@<body-file>"], "body": formatted}, indent=2))
             return 0
         with tempfile.NamedTemporaryFile("w", encoding="utf-8", suffix=".md", delete=False) as fh:
             fh.write(formatted)
             tmp_path = fh.name
         try:
-            proc = subprocess.run(["gh", "api", endpoint, "-X", "POST", "-F", f"body=@{tmp_path}"])
+            proc = subprocess.run([gh_bin, "api", endpoint, "-X", "POST", "-F", f"body=@{tmp_path}"])
             return proc.returncode
         finally:
             try:

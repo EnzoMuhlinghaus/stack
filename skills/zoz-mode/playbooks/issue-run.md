@@ -43,6 +43,6 @@ When merging is not yours, stop with the PR ready and record one review item in
 `scripts/needs-you add --kind review ... --notify` so the Main Session surfaces
 it cleanly while you move on to unblocked issues.
 
-Once the PR merges, run `scripts/worktree-audit --path <worktree>` and close the
-worker's worktree only when it classifies as `safe`. Report the PR link, the
+Once the PR merges, run `scripts/worktree-audit --path <worktree> --require-safe`
+and close the worker's worktree only when it exits 0. Report the PR link, the
 worker's model (and usage if exposed), and what you verified yourself.

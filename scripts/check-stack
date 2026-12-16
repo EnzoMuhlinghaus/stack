@@ -3,17 +3,19 @@
 
 Validates:
   1. Every skills/<dir>/SKILL.md exists, has valid frontmatter, name == dir, and description.
-  2. README.md skill table stays in exact sync with skills/*/.
+  2. README.md skill table, explicit-command list, structural enforcement script table,
+     and model routing table stay in exact sync with skills/*/, scripts, and dispatch-worker ROLE_DEFAULTS.
   3. Relative Markdown links and zoz-mode playbook references resolve to real files.
-  4. Zero stale references to orchestra-mode.
-  5. Zero literal em-dash characters (U+2014) in docs, skills, and scripts.
-  6. Executable bits and syntax checks (py_compile / sh -n) on all scripts.
-  7. install.sh end-to-end test in a temporary directory (linking, broken-link cleanup, real-dir safety).
-  8. Full unittest suite under tests/.
+  4. Zero literal em-dash characters (U+2014) in docs, skills, and scripts.
+  5. Executable bits and syntax checks (py_compile / sh -n) on all scripts.
+  6. install.sh end-to-end test in a temporary directory (linking, broken-link cleanup, real-dir safety).
+  7. Full unittest suite under tests/ (unless --skip-tests is given).
 """
 
 from __future__ import annotations
 
+import argparse
+import json
 import os
 import py_compile
 import re
@@ -22,9 +24,9 @@ import subprocess
 import sys
 import tempfile
 from pathlib import Path
+from typing import Sequence
 
-ROOT = Path(__file__).resolve().parent.parent
-SKILLS_DIR = ROOT / "skills"
+DEFAULT_ROOT = Path(__file__).resolve().parent.parent
 EM_DASH = "\u2014"
 
 
@@ -51,31 +53,35 @@ def parse_frontmatter(text: str) -> dict[str, str] | None:
     return data
 
 
-def check_skills(errors: list[str]) -> set[str]:
+def check_skills(root: Path, errors: list[str]) -> tuple[set[str], set[str]]:
+    skills_dir = root / "skills"
     skill_names: set[str] = set()
-    for entry in sorted(SKILLS_DIR.iterdir()):
+    explicit_only: set[str] = set()
+    for entry in sorted(skills_dir.iterdir()):
         if not entry.is_dir() or entry.name.startswith("."):
             continue
         skill_names.add(entry.name)
         skill_md = entry / "SKILL.md"
         if not skill_md.exists():
-            errors.append(f"missing {skill_md.relative_to(ROOT)}")
+            errors.append(f"missing {skill_md.relative_to(root)}")
             continue
         fm = parse_frontmatter(skill_md.read_text(encoding="utf-8"))
         if fm is None:
-            errors.append(f"{skill_md.relative_to(ROOT)}: missing or malformed YAML frontmatter")
+            errors.append(f"{skill_md.relative_to(root)}: missing or malformed YAML frontmatter")
             continue
         name = fm.get("name", "").strip("'\"")
         desc = fm.get("description", "").strip("'\"")
         if name != entry.name:
-            errors.append(f"{skill_md.relative_to(ROOT)}: frontmatter name '{name}' != folder '{entry.name}'")
+            errors.append(f"{skill_md.relative_to(root)}: frontmatter name '{name}' != folder '{entry.name}'")
         if not desc or desc in (">-", ">", "|", "|-"):
-            errors.append(f"{skill_md.relative_to(ROOT)}: empty description")
-    return skill_names
+            errors.append(f"{skill_md.relative_to(root)}: empty description")
+        if fm.get("disable-model-invocation", "").strip().lower() == "true":
+            explicit_only.add(entry.name)
+    return skill_names, explicit_only
 
 
-def check_readme_table(skill_names: set[str], errors: list[str]) -> None:
-    readme = ROOT / "README.md"
+def check_readme_table(root: Path, skill_names: set[str], errors: list[str]) -> None:
+    readme = root / "README.md"
     text = readme.read_text(encoding="utf-8")
     in_table = False
     listed: set[str] = set()
@@ -99,18 +105,122 @@ def check_readme_table(skill_names: set[str], errors: list[str]) -> None:
         errors.append(f"README.md skill table lists unknown skills: {', '.join(extra)}")
 
 
-def check_links_and_prose(errors: list[str]) -> None:
-    md_files = [ROOT / "README.md", *sorted(SKILLS_DIR.rglob("*.md"))]
+def check_readme_explicit_skills(root: Path, explicit_only: set[str], errors: list[str]) -> None:
+    text = (root / "README.md").read_text(encoding="utf-8")
+    match = re.search(r"Explicit-command skills\s*\(([^)]+)\)", text, re.DOTALL)
+    if not match:
+        errors.append("README.md missing 'Explicit-command skills (...)' list")
+        return
+    listed = set(re.findall(r"`([^`]+)`", match.group(1)))
+    missing = sorted(explicit_only - listed)
+    extra = sorted(listed - explicit_only)
+    if missing:
+        errors.append(f"README.md explicit-command skills list missing: {', '.join(missing)}")
+    if extra:
+        errors.append(f"README.md explicit-command skills list has non-explicit skill(s): {', '.join(extra)}")
+
+
+def discover_executable_scripts(root: Path) -> set[str]:
+    scripts: set[str] = set()
+    candidates: list[Path] = []
+    if (root / "scripts").exists():
+        candidates.extend(p for p in sorted((root / "scripts").iterdir()) if p.is_file())
+    for sdir in sorted((root / "skills").glob("*/scripts")):
+        for p in sorted(sdir.iterdir()):
+            if p.is_file() and p.name != "__init__.py" and not p.name.endswith(".pyc"):
+                candidates.append(p)
+    for path in candidates:
+        text = path.read_text(encoding="utf-8")
+        is_helper_module = path.suffix == ".py" and not text.startswith("#!")
+        if not is_helper_module:
+            scripts.add(path.relative_to(root).as_posix())
+    return scripts
+
+
+def check_readme_scripts_table(root: Path, errors: list[str]) -> None:
+    expected = discover_executable_scripts(root)
+    text = (root / "README.md").read_text(encoding="utf-8")
+    in_table = False
+    listed: set[str] = set()
+    for line in text.splitlines():
+        if line.strip().startswith("| Script |"):
+            in_table = True
+            continue
+        if in_table:
+            if not line.strip().startswith("|"):
+                break
+            if re.match(r"^\|\s*-+", line.strip()):
+                continue
+            m = re.match(r"^\|\s*\[`([^`]+)`\]\(([^)]+)\)\s*\|", line.strip())
+            if m:
+                listed.add(m.group(2).strip())
+    missing = sorted(expected - listed)
+    extra = sorted(listed - expected)
+    if missing:
+        errors.append(f"README.md structural enforcement table missing script(s): {', '.join(missing)}")
+    if extra:
+        errors.append(f"README.md structural enforcement table lists unknown script(s): {', '.join(extra)}")
+
+
+def check_model_routing_sync(root: Path, errors: list[str]) -> None:
+    dispatch = root / "skills" / "zoz-mode" / "scripts" / "dispatch-worker"
+    proc = subprocess.run([sys.executable, str(dispatch), "--print-defaults"], capture_output=True, text=True)
+    if proc.returncode != 0:
+        errors.append(f"dispatch-worker --print-defaults failed: {proc.stderr.strip()}")
+        return
+    try:
+        role_defaults: dict[str, dict[str, str]] = json.loads(proc.stdout)
+    except ValueError as exc:
+        errors.append(f"dispatch-worker --print-defaults returned invalid JSON: {exc}")
+        return
+
+    readme_text = (root / "README.md").read_text(encoding="utf-8")
+    in_table = False
+    role_rows: dict[str, str] = {}
+    for line in readme_text.splitlines():
+        if line.strip().startswith("| Role |"):
+            in_table = True
+            continue
+        if in_table:
+            if not line.strip().startswith("|"):
+                break
+            if re.match(r"^\|\s*-+", line.strip()):
+                continue
+            m = re.search(r"`--role\s+([a-z]+)`", line)
+            if m:
+                role_rows[m.group(1)] = line
+
+    skill_text = (root / "skills" / "zoz-mode" / "SKILL.md").read_text(encoding="utf-8")
+
+    for role, cfg in sorted(role_defaults.items()):
+        agent = cfg["agent"]
+        model = cfg["model"]
+        effort = cfg["effort"]
+        row = role_rows.get(role)
+        if row is None:
+            errors.append(f"README.md model routing table missing row for `--role {role}`")
+        else:
+            if f"`{agent}`" not in row:
+                errors.append(f"README.md model routing row for `--role {role}` missing default agent `{agent}`")
+            if f"`{model}`" not in row:
+                errors.append(f"README.md model routing row for `--role {role}` missing default model `{model}`")
+            if effort and f"`{effort}`" not in row:
+                errors.append(f"README.md model routing row for `--role {role}` missing default effort `{effort}`")
+        if f"`{model}`" not in skill_text:
+            errors.append(f"skills/zoz-mode/SKILL.md missing default model `{model}` for role '{role}'")
+
+
+def check_links_and_prose(root: Path, errors: list[str]) -> None:
+    skills_dir = root / "skills"
+    md_files = [root / "README.md", *sorted(skills_dir.rglob("*.md"))]
     link_re = re.compile(r"\[[^\]]+\]\(([^)]+)\)")
     playbook_re = re.compile(r"`(playbooks/[A-Za-z0-9_.-]+\.md)`")
     for path in md_files:
         text = path.read_text(encoding="utf-8")
-        rel = path.relative_to(ROOT)
+        rel = path.relative_to(root)
         for lineno, line in enumerate(text.splitlines(), start=1):
             if EM_DASH in line:
                 errors.append(f"{rel}:{lineno}: contains forbidden em-dash (U+2014)")
-            if "orchestra-mode" in line:
-                errors.append(f"{rel}:{lineno}: stale reference to 'orchestra-mode'")
         for match in link_re.finditer(text):
             target = match.group(1).strip()
             if target.startswith(("http://", "https://", "mailto:", "#")):
@@ -121,24 +231,25 @@ def check_links_and_prose(errors: list[str]) -> None:
             resolved = (path.parent / target_path).resolve()
             if not resolved.exists():
                 errors.append(f"{rel}: broken link '{target}'")
-        if path.is_relative_to(SKILLS_DIR / "zoz-mode"):
+        if path.is_relative_to(skills_dir / "zoz-mode"):
             for match in playbook_re.finditer(text):
-                pb = SKILLS_DIR / "zoz-mode" / match.group(1)
+                pb = skills_dir / "zoz-mode" / match.group(1)
                 if not pb.exists():
                     errors.append(f"{rel}: missing playbook '{match.group(1)}'")
 
 
-def check_scripts(errors: list[str]) -> None:
-    script_files: list[Path] = [ROOT / "install.sh"]
-    if (ROOT / "scripts").exists():
-        script_files.extend(p for p in sorted((ROOT / "scripts").iterdir()) if p.is_file())
-    for sdir in sorted(SKILLS_DIR.glob("*/scripts")):
+def check_scripts(root: Path, errors: list[str]) -> None:
+    skills_dir = root / "skills"
+    script_files: list[Path] = [root / "install.sh"]
+    if (root / "scripts").exists():
+        script_files.extend(p for p in sorted((root / "scripts").iterdir()) if p.is_file())
+    for sdir in sorted(skills_dir.glob("*/scripts")):
         for p in sorted(sdir.iterdir()):
             if p.is_file() and p.name != "__init__.py" and not p.name.endswith(".pyc"):
                 script_files.append(p)
 
     for path in script_files:
-        rel = path.relative_to(ROOT)
+        rel = path.relative_to(root)
         text = path.read_text(encoding="utf-8")
         for lineno, line in enumerate(text.splitlines(), start=1):
             if EM_DASH in line:
@@ -162,7 +273,8 @@ def check_scripts(errors: list[str]) -> None:
                 errors.append(f"{rel}: shell syntax error: {proc.stderr.strip()}")
 
 
-def check_install_sh(skill_names: set[str], errors: list[str]) -> None:
+def check_install_sh(root: Path, skill_names: set[str], errors: list[str]) -> None:
+    skills_dir = root / "skills"
     with tempfile.TemporaryDirectory(prefix="check-stack-install-") as tmp:
         tmp_path = Path(tmp)
         agents_dir = tmp_path / "agents"
@@ -176,9 +288,9 @@ def check_install_sh(skill_names: set[str], errors: list[str]) -> None:
 
         # Seed a broken link pointing into this checkout to ensure cleanup removes it.
         broken_link = agents_dir / "stale-removed-skill"
-        broken_link.symlink_to(SKILLS_DIR / "stale-removed-skill")
+        broken_link.symlink_to(skills_dir / "stale-removed-skill")
 
-        proc = subprocess.run([str(ROOT / "install.sh")], env=env, capture_output=True, text=True)
+        proc = subprocess.run([str(root / "install.sh")], env=env, capture_output=True, text=True)
         if proc.returncode != 0:
             errors.append(f"install.sh failed ({proc.returncode}): {proc.stderr.strip()}")
             return
@@ -191,20 +303,20 @@ def check_install_sh(skill_names: set[str], errors: list[str]) -> None:
         for name in sorted(skill_names):
             a_link = agents_dir / name
             c_link = claude_dir / name
-            if not a_link.is_symlink() or a_link.resolve() != (SKILLS_DIR / name).resolve():
+            if not a_link.is_symlink() or a_link.resolve() != (skills_dir / name).resolve():
                 errors.append(f"install.sh: bad agents link for {name}")
-            if not c_link.is_symlink() or c_link.resolve() != (SKILLS_DIR / name).resolve():
+            if not c_link.is_symlink() or c_link.resolve() != (skills_dir / name).resolve():
                 errors.append(f"install.sh: bad claude link for {name}")
 
 
-def run_unit_tests(errors: list[str]) -> None:
-    tests_dir = ROOT / "tests"
+def run_unit_tests(root: Path, errors: list[str]) -> None:
+    tests_dir = root / "tests"
     if not tests_dir.exists():
         errors.append("missing tests/ directory")
         return
     proc = subprocess.run(
         [sys.executable, "-m", "unittest", "discover", "-s", str(tests_dir), "-v"],
-        cwd=str(ROOT),
+        cwd=str(root),
         capture_output=True,
         text=True,
     )
@@ -216,14 +328,27 @@ def run_unit_tests(errors: list[str]) -> None:
                 print(f"check-stack: tests: {line}")
 
 
-def main() -> int:
+def build_parser() -> argparse.ArgumentParser:
+    parser = argparse.ArgumentParser(prog="check-stack", description="Validate stack repo invariants and run tests.")
+    parser.add_argument("--root", default=str(DEFAULT_ROOT), help="Repository root to validate (default: this repo)")
+    parser.add_argument("--skip-tests", action="store_true", help="Skip unittest discovery (used when testing check-stack)")
+    return parser
+
+
+def main(argv: Sequence[str] | None = None) -> int:
+    args = build_parser().parse_args(argv)
+    root = Path(args.root).resolve()
     errors: list[str] = []
-    skill_names = check_skills(errors)
-    check_readme_table(skill_names, errors)
-    check_links_and_prose(errors)
-    check_scripts(errors)
-    check_install_sh(skill_names, errors)
-    run_unit_tests(errors)
+    skill_names, explicit_only = check_skills(root, errors)
+    check_readme_table(root, skill_names, errors)
+    check_readme_explicit_skills(root, explicit_only, errors)
+    check_readme_scripts_table(root, errors)
+    check_model_routing_sync(root, errors)
+    check_links_and_prose(root, errors)
+    check_scripts(root, errors)
+    check_install_sh(root, skill_names, errors)
+    if not args.skip_tests:
+        run_unit_tests(root, errors)
 
     if errors:
         for err in errors:

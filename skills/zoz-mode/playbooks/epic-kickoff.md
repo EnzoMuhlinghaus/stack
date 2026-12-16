@@ -21,10 +21,10 @@ workers start.
 
 For each issue, decide:
 
-- **Worker**: `pi` with an effort level (`low` for mechanical work, `medium` for
-  bounded investigation, `max` for judgement, money, or security). Visual work
-  goes to a Claude worker: Sonnet to capture and check screenshots, Opus for
-  design judgement.
+- **Worker**: `pi` with an effort level (`low` for mechanical work, `high` for
+  bounded investigation and default coding, `max` for judgement, money, or
+  security). Visual work goes to a Claude worker: Sonnet to capture and check
+  screenshots, Opus for design judgement.
 - **Loop review**: yes when the change touches money, security, or state, or
   when the user asked for it. No for mechanical and docs work.
 - **Worktree**: every issue that edits files gets its own worktree and branch,

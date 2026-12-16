@@ -114,6 +114,8 @@ user, and ask before closing the PR.
 If nothing has changed, stay quiet rather than posting filler comments. Stop
 when `pr-wait` exits 0 and report that the PR is ready to merge. Never merge
 unless the user granted it for this task, for example with `full-send`. Right
-before a granted merge, run `git fetch` and check the PR again. Never merge
-when it is BEHIND or DIRTY, or when base commits that landed after the last
-green run touch this PR's files.
+before a granted merge, run `git fetch` and merge through
+`~/.agents/skills/leaving-pr-comments/scripts/gh-post pr-merge`, which refuses
+`BEHIND`, `DIRTY`, failing/pending checks, unresolved threads, or requested
+changes. Never merge when base commits that landed after the last green run
+touch this PR's files.

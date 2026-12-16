@@ -14,14 +14,14 @@ of scope creep and don't be scared to push back.
 
 ## Reviewer
 
-Read the `Loop reviewer:` line from the repo's `AGENTS.md`
-first, since it is the more specific setting, then from `## Settings` in the
-`zoz-mode` skill (`~/.agents/skills/zoz-mode/SKILL.md`). A line looks like
+Read the `Loop reviewer:` line from the repo's `AGENTS.md` first, since it is
+the repo-specific override. A line looks like
 `Loop reviewer: --agent antigravity --model gemini-4-neon --effort high` or a
-bare `<provider>/<model>` id for `pi`. Use the
-one the user names in the request first, then that setting. If neither names
-one, ask. Do not pick a model yourself, and do not substitute when the named
-one fails.
+bare `<provider>/<model>` id for `pi`. Use the one the user names in the
+request first, then `AGENTS.md`, otherwise omit `--agent`/`--model`/`--effort`
+and let `zoz-mode/scripts/dispatch-worker --role reviewer` supply the default
+from `ROLE_DEFAULTS`. Do not invent a different model yourself, and do not
+substitute when the chosen one fails.
 
 Prefer a model from a different family than the one doing the work: the point
 is a second set of blind spots.
@@ -79,7 +79,7 @@ it:
 ~/.agents/skills/zoz-mode/scripts/dispatch-worker \
   --role reviewer \
   --spec-file <tmp>/review-brief.md \
-  --worktree current --agent <agent> --model <model> [--effort <level>] \
+  --worktree current [--agent <agent> --model <model> --effort <level>] \
   --task-title "Loop review round <n>" --time-box 15
 ```
 

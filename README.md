@@ -82,18 +82,20 @@ flowchart TD
 
 ### Model routing
 
-Default assignments live in [`skills/zoz-mode/SKILL.md`](skills/zoz-mode/SKILL.md).
-Every sub-agent starts through `dispatch-worker`, which injects role contracts
-and enforces hard exit-2 rules before calling `orca orchestration worker-start`:
+Default role routing lives in one place: `ROLE_DEFAULTS` in
+[`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker)
+(checked in sync with this table by `scripts/check-stack`). Passing `--role`
+selects the default agent, model, and effort automatically, and enforces hard
+exit-2 rules before calling `orca orchestration worker-start`:
 
 | Role | Agent and model | Effort | Mechanical guardrail |
 |---|---|---|---|
 | Main Session | Claude Code or Antigravity (`gemini-4-neon`) | `high` | Stays low-noise via `playbooks/main-session.md` |
-| Orchestrator | `claude` (`claude-opus-5-5`) | `medium` (`high` for complex epics) | `--role orchestrator` injects `orchestrator.md` |
-| Coding worker | `pi` (`opencode-go/deepseek-v4.1-flash-fast`) | `low` / `medium` / `max` | `--role worker` injects `worker.md` |
-| Visual worker | `claude` (`sonnet` screenshots, `opus` design) | `<= high` | Exits `2` on `pi` or Claude effort above `high` (`xhigh`, `max`, `ultracode`) |
-| Loop reviewer | `antigravity` (`gemini-4-neon`) | `high` | `--role reviewer` adds read-only fence |
-| Copywriter (large passes) | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` adds read-only fence and injects `unslop` (frontmatter stripped) |
+| Orchestrator | `claude` (`claude-opus-5-5`) | `medium` (`high` for complex epics) | `--role orchestrator` sets defaults and injects `orchestrator.md` |
+| Coding worker | `pi` (`opencode-go/deepseek-v4.1-flash-fast`) | `low` / `high` (default) / `max` | `--role worker` sets defaults and injects `worker.md` |
+| Visual worker | `claude` (`sonnet` screenshots, `opus` design) | `medium` (default) / `<= high` | `--role visual` sets defaults; exits `2` on `pi` or Claude effort above `high` (`xhigh`, `max`, `ultracode`) |
+| Loop reviewer | `antigravity` (`gemini-4-neon`) | `high` | `--role reviewer` sets defaults and adds read-only fence |
+| Copywriter (large passes) | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` sets defaults, adds read-only fence, and injects `unslop` (frontmatter stripped) |
 
 Escalation when a worker stalls: let it self-verify with a check, raise effort
 one notch, switch to `gemini-4-neon` (`high`, then `xhigh`), then step up to a
@@ -113,13 +115,13 @@ dependencies:
 
 | Script | Prose rule replaced | Contract |
 |---|---|---|
-| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, worker invariants, effort caps, no `pi` on UI, Orca-child worktrees | Injects `worker.md` / `orchestrator.md` / stripped `unslop` and UTC time-box clocks; exits `2` on `pi` for visual, Claude effort above `high`, or a parentless same-repo `--worktree` (`--parent` sets one) |
-| [`skills/zoz-mode/scripts/needs-you`](skills/zoz-mode/scripts/needs-you) | Buried human asks in orchestrator logs and lost harness friction | File-locked JSON queue (`add`, `list`, `resolve`, `clear`) with `--notify` / `--reply` Orca mail and non-blocking `--kind friction` logging |
-| [`skills/leaving-pr-comments/scripts/gh-post`](skills/leaving-pr-comments/scripts/gh-post) | Attribution callout, secret checks, em-dash ban | Exits `2` on `U+2014` or secret patterns; prepends GitHub NOTE callout on comments and replies |
+| [`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker) | Orca-only launches, role model routing, worker invariants, effort caps, no `pi` on UI, spec files outside repo, Orca-child worktrees | Owns `ROLE_DEFAULTS` per `--role`; injects `worker.md` / `orchestrator.md` / stripped `unslop` and UTC time-box clocks; exits `2` on `pi` for visual, Claude effort above `high`, spec files inside a git repo, or a parentless same-repo `--worktree` (`--parent` sets one) |
+| [`skills/zoz-mode/scripts/needs-you`](skills/zoz-mode/scripts/needs-you) | Buried human asks in orchestrator logs and lost harness friction | File-locked JSON queue (`add`, `list`, `resolve`, `clear`) with `--notify` / `--reply` Orca mail (exits `1` if mail delivery fails) and non-blocking `--kind friction` logging |
+| [`skills/leaving-pr-comments/scripts/gh-post`](skills/leaving-pr-comments/scripts/gh-post) | Attribution callout, secret checks, em-dash ban, PR merge gate | Exits `2` on `U+2014`, secret patterns, duplicate callouts, leading horizontal rules, or callouts in PR descriptions; prepends GitHub NOTE callout on comments/replies; `pr-merge` enforces the merge gate with no `--admin` bypass |
 | [`skills/babysit-pr/scripts/pr-wait`](skills/babysit-pr/scripts/pr-wait) | Manual `gh` polling loops | Single-lock PR watcher backed by unit-tested [`pr_wait_policy.py`](skills/babysit-pr/scripts/pr_wait_policy.py); exits `0` ready, `1` action needed, `2` bad input |
-| [`skills/zoz-mode/scripts/worktree-audit`](skills/zoz-mode/scripts/worktree-audit) | Manual dirty-worktree checks before closing | Read-only classifier (`main`, `safe`, `hold-wip`, `hold-open-pr`), ignoring git-ignored `.env*` files |
+| [`skills/zoz-mode/scripts/worktree-audit`](skills/zoz-mode/scripts/worktree-audit) | Manual dirty-worktree checks before closing | Read-only classifier (`main`, `safe`, `hold-wip`, `hold-open-pr`), ignoring git-ignored `.env*` files; `--require-safe` exits `1` unless every matched worktree is `safe` |
 | [`skills/zoz-mode/scripts/log.sh`](skills/zoz-mode/scripts/log.sh) | Hand-formatted unattended decision logs | Append-only 6-column UTC TSV with single-line flattening and formula-injection escaping |
-| [`scripts/check-stack`](scripts/check-stack) | Keeping skills, README, links, and scripts in sync | Validates frontmatter, README table, relative links, em-dash ban, syntax, `install.sh`, and the unit test suite in CI |
+| [`scripts/check-stack`](scripts/check-stack) | Keeping skills, README tables, model defaults, links, and scripts in sync | Validates frontmatter, README skill/script/model-routing/explicit-command tables against code, relative links, em-dash ban, syntax, `install.sh`, and the unit test suite in CI |
 
 ## Common workflows
 
@@ -177,17 +179,16 @@ rules. Explicit-command skills (`takeover`, `prune-tests`, `no-comments`,
 
 ## Make it yours
 
-Fork the repo and edit `## Settings` in [`skills/zoz-mode/SKILL.md`](skills/zoz-mode/SKILL.md)
-to change the default reviewer or models:
+Fork the repo and edit `ROLE_DEFAULTS` in
+[`skills/zoz-mode/scripts/dispatch-worker`](skills/zoz-mode/scripts/dispatch-worker)
+to change the default reviewer or models, then run `./scripts/check-stack` to
+keep `README.md` and `skills/zoz-mode/SKILL.md` in sync.
+
+Each target repository keeps its own overrides, such as a repo-specific
+reviewer or review bots, in its `AGENTS.md`:
 
 ```markdown
 Loop reviewer: --agent antigravity --model gemini-4-neon --effort high
-```
-
-Each target repository keeps its own settings, such as review bots, in its
-`AGENTS.md`:
-
-```markdown
 Review bots: gating `my-gating-bot`, advisory `my-advisory-bot`
 ```
 

@@ -2,11 +2,13 @@
 """dispatch-worker: guardrailed Orca worker launcher for zoz-mode.
 
 Replaces repeated prose in delegation specs by:
+  - Owns per-role default agent, model, and effort routing (ROLE_DEFAULTS).
   - Prepends worker.md (or orchestrator.md for --role orchestrator) to every spec.
   - Prepends a strict read-only fence for reviewer and copywriter roles.
   - Enforces hard delegation rules before calling `orca orchestration worker-start`:
       * Visual work never uses pi (exit 2).
       * Claude workers never exceed `high` effort (exit 2).
+      * Spec files (--spec-file and --out-spec) must live outside any git repo (exit 2).
       * Every launch goes through Orca (never raw `pi -p`, `agy -p`, `claude -p`).
       * A target worktree in the caller's own repo must be an Orca child
         (`parentWorktreeId` set); otherwise exit 2 unless `--parent` (set it)
@@ -35,6 +37,33 @@ ORCHESTRATOR_CONTRACT = SKILL_DIR / "orchestrator.md"
 UNSLOP_RULES = SKILLS_ROOT / "unslop" / "SKILL.md"
 
 ROLES = ("worker", "visual", "reviewer", "copywriter", "orchestrator")
+ROLE_DEFAULTS: dict[str, dict[str, str]] = {
+    "worker": {
+        "agent": "pi",
+        "model": "opencode-go/deepseek-v4.1-flash-fast",
+        "effort": "high",
+    },
+    "orchestrator": {
+        "agent": "claude",
+        "model": "claude-opus-5-5",
+        "effort": "medium",
+    },
+    "visual": {
+        "agent": "claude",
+        "model": "sonnet",
+        "effort": "medium",
+    },
+    "reviewer": {
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
+    },
+    "copywriter": {
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "medium",
+    },
+}
 CLAUDE_FORBIDDEN_EFFORTS = {"xhigh", "max", "ultracode"}
 CALLER_WORKTREE_SELECTORS = {"current", "active"}
 
@@ -63,6 +92,50 @@ def strip_unslop_for_prompt(text: str) -> str:
         if line.strip() != "Rule numbers are stable ids that other skills cite. A removed rule leaves a gap."
     ]
     return "\n".join(filtered).strip()
+
+
+def resolve_target(role: str, agent: str, model: str, effort: str) -> tuple[str, str, str]:
+    """Resolve effective (agent, model, effort) from ROLE_DEFAULTS and explicit overrides.
+
+    When the caller overrides --agent to a different agent than the role default,
+    the role's default model and effort are not inherited so cross-agent model IDs
+    cannot leak across harnesses.
+    """
+    defaults = ROLE_DEFAULTS[role]
+    resolved_agent = agent or defaults["agent"]
+    same_agent = resolved_agent.lower() == defaults["agent"].lower()
+    resolved_model = model or (defaults["model"] if same_agent else "")
+    resolved_effort = effort or (defaults["effort"] if same_agent else "")
+    return resolved_agent, resolved_model, resolved_effort
+
+
+def git_toplevel_for(path: Path) -> Path | None:
+    resolved = path.resolve()
+    probe = resolved if resolved.is_dir() else resolved.parent
+    while not probe.exists() and probe != probe.parent:
+        probe = probe.parent
+    if not probe.exists():
+        return None
+    proc = subprocess.run(
+        ["git", "-C", str(probe), "rev-parse", "--show-toplevel"],
+        capture_output=True,
+        text=True,
+    )
+    if proc.returncode != 0 or not proc.stdout.strip():
+        return None
+    top = Path(proc.stdout.strip()).resolve()
+    try:
+        resolved.relative_to(top)
+    except ValueError:
+        return None
+    return top
+
+
+def validate_spec_path(path: Path, flag: str) -> str | None:
+    top = git_toplevel_for(path)
+    if top is not None:
+        return f"{flag} must live outside the git repository ({top}): {path}"
+    return None
 
 
 def validate_policy(role: str, agent: str, effort: str | None) -> list[str]:
@@ -304,7 +377,7 @@ def build_parser() -> argparse.ArgumentParser:
         description="Launch a supervised Orca worker with zoz-mode contracts and guardrails.",
     )
     parser.add_argument("--role", choices=ROLES, default="worker", help="Worker role (default: worker)")
-    parser.add_argument("--spec-file", required=True, help="Path to the task spec file outside the repo")
+    parser.add_argument("--spec-file", default="", help="Path to the task spec file outside the repo")
     parser.add_argument("--worktree", default="current", help="Orca worktree selector (default: current)")
     parent_group = parser.add_mutually_exclusive_group()
     parent_group.add_argument(
@@ -317,13 +390,14 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Accept a parentless worktree in the caller's repo for genuinely unrelated work",
     )
-    parser.add_argument("--agent", default="pi", help="Orca agent id (default: pi)")
-    parser.add_argument("--model", default="", help="Model id (optional)")
-    parser.add_argument("--effort", default="", help="Effort level (optional)")
-    parser.add_argument("--task-title", required=True, help="Short task title for Orca")
+    parser.add_argument("--agent", default="", help="Orca agent id (default: from ROLE_DEFAULTS for --role)")
+    parser.add_argument("--model", default="", help="Model id (default: from ROLE_DEFAULTS for --role)")
+    parser.add_argument("--effort", default="", help="Effort level (default: from ROLE_DEFAULTS for --role)")
+    parser.add_argument("--task-title", default="", help="Short task title for Orca")
     parser.add_argument("--on", default="", help="Paired Orca server name")
     parser.add_argument("--time-box", type=int, default=None, help="Optional time box in minutes")
-    parser.add_argument("--out-spec", default="", help="Optional path for composed spec file")
+    parser.add_argument("--out-spec", default="", help="Optional path for composed spec file (outside the repo)")
+    parser.add_argument("--print-defaults", action="store_true", help="Print ROLE_DEFAULTS as JSON and exit")
     parser.add_argument("--dry-run", action="store_true", help="Validate and emit composed spec/command without launching")
     parser.add_argument("--json", action="store_true", help="Pass --json to orca (or emit JSON on --dry-run)")
     return parser
@@ -332,6 +406,19 @@ def build_parser() -> argparse.ArgumentParser:
 def main(argv: Sequence[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
+
+    if args.print_defaults:
+        print(json.dumps(ROLE_DEFAULTS, indent=2))
+        return 0
+
+    if not args.spec_file:
+        print("dispatch-worker: --spec-file is required", file=sys.stderr)
+        return 2
+    if not args.task_title:
+        print("dispatch-worker: --task-title is required", file=sys.stderr)
+        return 2
+
+    args.agent, args.model, args.effort = resolve_target(args.role, args.agent, args.model, args.effort)
 
     errors = validate_policy(args.role, args.agent, args.effort or None)
     if errors:
@@ -343,6 +430,16 @@ def main(argv: Sequence[str] | None = None) -> int:
     if not spec_src.exists():
         print(f"dispatch-worker: spec file not found: {spec_src}", file=sys.stderr)
         return 2
+
+    spec_err = validate_spec_path(spec_src, "--spec-file")
+    if spec_err:
+        print(f"dispatch-worker: {spec_err}", file=sys.stderr)
+        return 2
+    if args.out_spec:
+        out_err = validate_spec_path(Path(args.out_spec), "--out-spec")
+        if out_err:
+            print(f"dispatch-worker: {out_err}", file=sys.stderr)
+            return 2
 
     parent_exit, parent_report = check_parent(args)
     if parent_exit != 0:

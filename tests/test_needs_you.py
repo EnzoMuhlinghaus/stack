@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import sys
 import tempfile
@@ -11,11 +12,12 @@ ROOT = Path(__file__).resolve().parent.parent
 NEEDS_YOU = ROOT / "skills" / "zoz-mode" / "scripts" / "needs-you"
 
 
-def run_ny(queue_file: Path, *args: str) -> subprocess.CompletedProcess[str]:
+def run_ny(queue_file: Path, *args: str, env: dict[str, str] | None = None) -> subprocess.CompletedProcess[str]:
     return subprocess.run(
         [sys.executable, str(NEEDS_YOU), "--file", str(queue_file), *args],
         capture_output=True,
         text=True,
+        env=env,
     )
 
 
@@ -169,6 +171,39 @@ class TestNeedsYou(unittest.TestCase):
 
             p_inc = run_ny(q, "list", "--include-friction", "--json")
             self.assertEqual(len(json.loads(p_inc.stdout)["items"]), 1)
+
+    def test_notify_and_reply_fail_loud_when_orca_mail_fails(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            q = tmp_path / "needs-you.json"
+            bad_orca = tmp_path / "orca"
+            bad_orca.write_text("#!/bin/sh\necho 'orca runtime unreachable' >&2\nexit 1\n", encoding="utf-8")
+            bad_orca.chmod(0o755)
+            env = {**os.environ, "ORCA_CLI_COMMAND": str(bad_orca)}
+
+            p_add = run_ny(
+                q,
+                "add",
+                "--source",
+                "epic-1",
+                "--kind",
+                "action",
+                "--title",
+                "Approve deploy",
+                "--reply-to",
+                "term_orch",
+                "--main",
+                "orca_session_id:main-1",
+                "--notify",
+                env=env,
+            )
+            self.assertEqual(p_add.returncode, 1)
+            self.assertIn("orca runtime unreachable", p_add.stderr)
+
+            # Item was persisted despite mail failure; resolve --reply also fails loud.
+            p_res = run_ny(q, "resolve", "ny-001", "--answer", "Approved", "--reply", env=env)
+            self.assertEqual(p_res.returncode, 1)
+            self.assertIn("orca runtime unreachable", p_res.stderr)
 
 
 if __name__ == "__main__":

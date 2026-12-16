@@ -147,6 +147,11 @@ def cmd_add(args: argparse.Namespace, path: Path) -> int:
             dry_run=args.dry_run,
         )
 
+    mail_failed = (
+        mail_result is not None
+        and not mail_result.get("dry_run")
+        and int(mail_result.get("returncode", 0)) != 0
+    )
     if args.json:
         out: dict[str, Any] = {"item": item}
         if mail_result is not None:
@@ -154,6 +159,13 @@ def cmd_add(args: argparse.Namespace, path: Path) -> int:
         print(json.dumps(out, indent=2))
     else:
         print(f"added {item['id']} [{item['kind']}] ({item['source']}): {item['title']}")
+    if mail_failed:
+        detail = mail_result.get("stderr") or mail_result.get("stdout") or f"exit {mail_result.get('returncode')}"
+        print(
+            f"needs-you: saved {item['id']}, but Orca mail notification to '{args.main}' failed: {detail}",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 
@@ -218,6 +230,11 @@ def cmd_resolve(args: argparse.Namespace, path: Path) -> int:
             dry_run=args.dry_run,
         )
 
+    mail_failed = (
+        mail_result is not None
+        and not mail_result.get("dry_run")
+        and int(mail_result.get("returncode", 0)) != 0
+    )
     if args.json:
         out: dict[str, Any] = {"item": target}
         if mail_result is not None:
@@ -225,6 +242,13 @@ def cmd_resolve(args: argparse.Namespace, path: Path) -> int:
         print(json.dumps(out, indent=2))
     else:
         print(f"resolved {target['id']}: {target['answer']}")
+    if mail_failed:
+        detail = mail_result.get("stderr") or mail_result.get("stdout") or f"exit {mail_result.get('returncode')}"
+        print(
+            f"needs-you: resolved {target['id']}, but Orca mail reply to '{recipient}' failed: {detail}",
+            file=sys.stderr,
+        )
+        return 1
     return 0
 
 

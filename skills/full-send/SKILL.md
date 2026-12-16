@@ -80,9 +80,10 @@ All of these must hold on the latest commit:
 - No human review still requests changes.
 - Branch is up to date with base and mergeable.
 
-Merge with the repo's configured method through branch protection (never
-`--admin` or bypasses). If auto-merge or a merge queue is used, wait until
-GitHub reports merged.
+Merge through `~/.agents/skills/leaving-pr-comments/scripts/gh-post pr-merge`
+with the repo's configured `--method` (`squash`, `merge`, or `rebase`), which
+verifies the merge gate mechanically and provides no `--admin` bypass. If
+auto-merge or a merge queue is used, wait until GitHub reports merged.
 
 ## Asking the user
 
