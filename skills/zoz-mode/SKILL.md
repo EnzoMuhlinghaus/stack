@@ -18,8 +18,8 @@ Separate signal from worker churn across three tiers:
    (`scripts/needs-you`). Never fills the user's thread with raw worker starts,
    builds, or poll ticks. For an epic or multi-issue stream, spawn an
    **Orchestrator** as a supervised sub-worker of the Main Session with
-   `scripts/dispatch-worker --role orchestrator --agent claude --model
-   claude-opus-5-5 --effort medium` (use `--effort high` only for unusually
+   `scripts/dispatch-worker --role orchestrator` (which defaults to `claude` /
+   `claude-opus-5-5` / `medium`; pass `--effort high` only for unusually
    complex or high-risk epics) and stay quiet until a milestone lands or an
    item hits `needs-you`.
 2. **Orchestrator (worker-facing, high noise).** Runs the issue swarm, reviews,
@@ -89,20 +89,23 @@ an extra orchestrator layer.
 
 Delegate whenever it is cheaper than doing the work yourself, and you may
 delegate without asking. Launch every worker with `scripts/dispatch-worker`,
-which prepends `worker.md` (`orchestrator.md` for `--role orchestrator`) and
-exits 2 on three rules only: `pi` for `--role visual`, a Claude effort above
-`high`, and a parentless worktree in your own repo that is not your own
-worktree (`--parent <selector>` sets one, `--no-parent` accepts unrelated work;
-worktrees in other repos launch as-is). It does not check the other model and
-effort choices below, so pick them yourself:
+which owns per-role default agent, model, and effort routing (`ROLE_DEFAULTS`),
+prepends `worker.md` (`orchestrator.md` for `--role orchestrator`), and exits 2
+on `pi` for `--role visual`, a Claude effort above `high`, a `--spec-file` or
+`--out-spec` inside a git repo, or a parentless worktree in your own repo that
+is not your own worktree (`--parent <selector>` sets one, `--no-parent` accepts
+unrelated work; worktrees in other repos launch as-is). Pass `--role` to get
+the defaults below, and override `--agent`, `--model`, or `--effort` only when
+a task needs a different choice:
 
-- **Orchestrator (sub-worker of Main Session)**: `claude` (`claude-opus-5-5`,
-  `--effort medium` by default; use `--effort high` only for unusually complex
-  or high-risk epics) via `dispatch-worker --role orchestrator`. Use Sonnet
-  `high` only for pure mechanical sweep epics.
-- **Default worker**: `pi` (`opencode-go/deepseek-v4.1-flash-fast`) via Orca.
-  Effort: `max` for judgement (adapters, money, security, hard debugging),
-  `medium` for bounded investigations, `low` for mechanical work.
+- **Orchestrator (sub-worker of Main Session)**: `--role orchestrator`
+  (`claude`, `claude-opus-5-5`, `medium`; pass `--effort high` only for
+  unusually complex or high-risk epics). Use `--model sonnet --effort high`
+  only for pure mechanical sweep epics.
+- **Default worker**: `--role worker` (`pi`,
+  `opencode-go/deepseek-v4.1-flash-fast`, `high`). Effort: `max` for judgement
+  (adapters, money, security, hard debugging), `high` for bounded
+  investigations and default coding, `low` for mechanical work.
 - **Delegate**: bounded investigations, mechanical edits, sweeps across files,
   known failing-test fixes, first drafts, rebases.
 - **Keep**: decisions and architecture, review, final verification, work the
@@ -111,13 +114,13 @@ effort choices below, so pick them yourself:
 - **Parallelism**: read-only workers can share a worktree. Editing workers get
   their own worktree or non-overlapping files.
 - **Visual work** (UI changes, simulator screenshots, Light/Dark checks, design
-  tools): Claude worker, never `pi` (`dispatch-worker --role visual` rejects
-  `pi`). Sonnet for known-state screenshots, Opus for design judgement.
+  tools): `--role visual` (`claude`, `sonnet`, `medium`; never `pi`). Sonnet
+  for known-state screenshots, `--model opus --effort high` for design
+  judgement.
 - **Copywriting**: For small copy edits, apply `unslop` directly. For larger
-  copywriting passes, delegate to Gemini 4 Neon as a read-only Orca worker
-  (`--role copywriter --agent antigravity --model gemini-4-neon --effort
-  medium`); `dispatch-worker --role copywriter` injects `unslop` rules
-  automatically. Neon proposes variants; you check and place them.
+  copywriting passes, run `dispatch-worker --role copywriter` (`antigravity`,
+  `gemini-4-neon`, `medium`), which adds a read-only fence and injects `unslop`
+  rules automatically. Neon proposes variants; you check and place them.
 - **Escalation**: let the worker self-verify with a check, raise effort one
   level, then Gemini 4 Neon (`high` then `xhigh`), then a Claude model at a
   lower effort. Never set a Claude worker above `high` (`dispatch-worker`
@@ -128,8 +131,7 @@ effort choices below, so pick them yourself:
   spot-check citations. For frontier workers (Claude or Gemini), accept
   deterministic CI or `verify-<app>` output they ran unless there is a gap or
   contradiction.
-- **Close merged worktrees** only after `scripts/worktree-audit` marks them
-  `safe`.
+- **Close merged worktrees** only after `scripts/worktree-audit --path <wt> --require-safe` exits 0.
 
 ### Proof ladder
 
@@ -162,11 +164,10 @@ Paths resolve under `~/.agents/skills/`:
 
 ## Settings
 
-Other skills read these lines: `loop-review` reads `Loop reviewer:`.
-
-```
-Loop reviewer: --agent antigravity --model gemini-4-neon --effort high
-```
+Default role models (including `--role reviewer`: `antigravity` /
+`gemini-4-neon` / `high`) are owned by `ROLE_DEFAULTS` in
+`zoz-mode/scripts/dispatch-worker` (`--print-defaults`). A target repo can
+override the loop reviewer with a `Loop reviewer:` line in its `AGENTS.md`.
 
 `orca host list` names paired machines. Pass `--on <name>` when a worker needs
 another machine's OS, simulators, or tools.

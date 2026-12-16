@@ -63,6 +63,23 @@ class TestWorktreeAudit(unittest.TestCase):
             self.assertEqual((wt_dirty / "app.txt").read_text(encoding="utf-8"), "dirty\n")
             self.assertTrue((wt_safe / ".env.local").exists())
 
+            # --require-safe gates closure with exit codes.
+            req_safe = subprocess.run(
+                [sys.executable, str(AUDIT), "--repo", str(repo), "--path", str(wt_safe), "--default-branch", "main", "--no-gh", "--require-safe"],
+                capture_output=True,
+                text=True,
+            )
+            self.assertEqual(req_safe.returncode, 0, msg=req_safe.stderr)
+
+            for unsafe_path in (wt_dirty, wt_unmerged, repo, base / "missing"):
+                req_fail = subprocess.run(
+                    [sys.executable, str(AUDIT), "--repo", str(repo), "--path", str(unsafe_path), "--default-branch", "main", "--no-gh", "--require-safe"],
+                    capture_output=True,
+                    text=True,
+                )
+                self.assertEqual(req_fail.returncode, 1, msg=f"expected exit 1 for {unsafe_path}")
+                self.assertIn("--require-safe failed", req_fail.stderr)
+
 
 if __name__ == "__main__":
     unittest.main()

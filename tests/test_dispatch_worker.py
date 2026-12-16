@@ -392,6 +392,55 @@ class TestDispatchWorker(unittest.TestCase):
             self.assertEqual(calls(log, "worktree set"), [])
             self.assertEqual(launch_calls(log), [])
 
+    def test_role_defaults_populate_agent_model_and_effort(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            expected = {
+                "worker": ("pi", "opencode-go/deepseek-v4.1-flash-fast", "high"),
+                "orchestrator": ("claude", "claude-opus-5-5", "medium"),
+                "visual": ("claude", "sonnet", "medium"),
+                "reviewer": ("antigravity", "gemini-4-neon", "high"),
+                "copywriter": ("antigravity", "gemini-4-neon", "medium"),
+            }
+            for role, (agent, model, effort) in expected.items():
+                proc = run_dispatch(*dispatch_args(tmp_path, "--role", role, "--dry-run"))
+                self.assertEqual(proc.returncode, 0, msg=f"{role}: {proc.stderr}")
+                cmd = json.loads(proc.stdout)["command"]
+                self.assertEqual(cmd[cmd.index("--agent") + 1], agent, msg=role)
+                self.assertEqual(cmd[cmd.index("--model") + 1], model, msg=role)
+                self.assertEqual(cmd[cmd.index("--effort") + 1], effort, msg=role)
+
+            # Overriding --agent to a different agent must not inherit the default role's model/effort.
+            override = run_dispatch(*dispatch_args(tmp_path, "--role", "worker", "--agent", "claude", "--dry-run"))
+            self.assertEqual(override.returncode, 0, msg=override.stderr)
+            cmd = json.loads(override.stdout)["command"]
+            self.assertEqual(cmd[cmd.index("--agent") + 1], "claude")
+            self.assertNotIn("--model", cmd)
+            self.assertNotIn("--effort", cmd)
+
+    def test_rejects_spec_and_out_spec_inside_git_repo(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            base = Path(tmp)
+            repo = base / "repo"
+            repo.mkdir()
+            subprocess.run(["git", "-C", str(repo), "init", "-b", "main"], check=True, capture_output=True)
+
+            inside_spec = repo / "task-spec.md"
+            inside_spec.write_text("Target: src/app.ts\n", encoding="utf-8")
+            p_in = run_dispatch("--spec-file", str(inside_spec), "--task-title", "Fix bug", "--dry-run")
+            self.assertEqual(p_in.returncode, 2)
+            self.assertIn("--spec-file must live outside the git repository", p_in.stderr)
+
+            outside_spec = base / "outside-spec.md"
+            outside_spec.write_text("Target: src/app.ts\n", encoding="utf-8")
+            inside_out = repo / "nested" / "composed.md"
+            p_out = run_dispatch(
+                "--spec-file", str(outside_spec), "--out-spec", str(inside_out), "--task-title", "Fix bug", "--dry-run"
+            )
+            self.assertEqual(p_out.returncode, 2)
+            self.assertIn("--out-spec must live outside the git repository", p_out.stderr)
+            self.assertFalse(inside_out.exists())
+
 
 if __name__ == "__main__":
     unittest.main()
