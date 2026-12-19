@@ -316,6 +316,13 @@ def build_parser() -> argparse.ArgumentParser:
     p_create.add_argument("--head", help="Head branch")
     p_create.add_argument("--repo", help="owner/name")
     p_create.add_argument("--draft", action="store_true")
+    p_create.add_argument(
+        "--attach",
+        action="append",
+        default=[],
+        metavar="FILE[#ALT]",
+        help="Image or video for gh to upload and link in the body (repeatable)",
+    )
     add_body_args(p_create)
 
     p_edit = sub.add_parser("pr-edit", help="Edit a PR title and/or body")
@@ -429,6 +436,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             cmd += ["-R", args.repo]
         if args.draft:
             cmd += ["--draft"]
+        for attachment in args.attach:
+            cmd += ["--attach", attachment]
         return run_gh_with_body_file(cmd, raw_body.rstrip() + "\n", dry_run=args.dry_run)
 
     try:

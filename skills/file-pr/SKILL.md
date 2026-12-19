@@ -41,15 +41,18 @@ GOOD
 
 > ✅ Users were getting logged out after 15 minutes even while active because token refresh did not reset the session timer. Refresh now extends the active session cleanly.
 
-Embed screenshots, do not link them. In a private repo, use
-`![alt](https://github.com/<owner>/<repo>/blob/<sha>/<path>?raw=true)`. For
-frontend changes, include each changed state in Light and Dark when the app
-has both.
+Embed screenshots, do not link them. Never commit them or push them to a
+branch. Pass each file to `--attach` on the create command (up to 50), and have
+the body reference it by local path in a Markdown image (`!` + `[alt]` + `(./login.png)`). `gh`
+uploads the file and rewrites the reference to the hosted asset. Add alt text
+with `--attach './login.png#The login error state'`. Reference the same path
+in the body that you pass to `--attach`. For frontend changes, include each
+changed state in Light and Dark when the app has both.
 
 Lay screenshots out as Markdown tables for side-by-side review: one row per
 state (bold row label), one column per compared variant (Light | Dark, or
 Before | After), and one table per viewport. In image cells, use
-`<img src="https://github.com/<owner>/<repo>/blob/<sha>/<path>?raw=true" width="<n>" alt="<state>, <variant>">`
+`<img src="./<file>.png" width="<n>" alt="<state>, <variant>">`
 so each pair renders at the same size. Use one width per table: about 240-260 for phone captures,
 400-460 for desktop. Put a hyphen (-) in an empty cell. Put short context
 sentences under the table, not between images. For example:
@@ -57,9 +60,14 @@ sentences under the table, not between images. For example:
 ```markdown
 | State | Light | Dark |
 | --- | --- | --- |
-| **Home** | <img src="..." width="250" alt="Home, light"> | <img src="..." width="250" alt="Home, dark"> |
-| **Empty list** | <img src="..." width="250" alt="Empty list, light"> | - |
+| **Home** | <img src="./home-light.png" width="250" alt="Home, light"> | <img src="./home-dark.png" width="250" alt="Home, dark"> |
+| **Empty list** | <img src="./empty-light.png" width="250" alt="Empty list, light"> | - |
 ```
+
+After creating the PR, read the body back with `gh pr view --json body` and
+confirm every image points at a hosted asset, not a local path. If an `<img>`
+reference was not rewritten, switch that cell to a plain Markdown image of the same path and
+run `gh-post pr-edit`.
 
 End the description with the public model name and harness that made the
 changes, for example `Created with <model> in <harness>.` Include subagent
@@ -72,13 +80,20 @@ ban and secret scan run mechanically before hitting GitHub:
 
 ```bash
 ~/.agents/skills/leaving-pr-comments/scripts/gh-post pr-create \
-  --title "<title>" --body-file <tmp>/pr-body.md
+  --title "<title>" --body-file <tmp>/pr-body.md \
+  --attach ./home-light.png --attach ./home-dark.png
 ```
+
+`gh-post pr-create` forwards each `--attach` to `gh pr create`. Keep the
+screenshots outside the repo and run from their directory, or pass absolute
+paths in both `--attach` and the body.
 
 If `gh pr create` fails because the GraphQL rate limit is used up, validate
 first with `gh-post check --title "<title>" --body-file <tmp>/pr-body.md`, then
 open it through REST with
-`gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`. If the user also asked
+`gh api repos/<owner>/<repo>/pulls -f title=... -f head=... -f base=... -F body=@<file>`.
+The REST route cannot upload attachments, so wait for the rate limit to reset
+rather than pushing screenshots to a branch. If the user also asked
 to babysit it, continue with the `babysit-pr` skill.
 
 Do not post a follow-up PR comment unless it serves the user's request. When a
