@@ -115,6 +115,26 @@ class TestGhPost(unittest.TestCase):
         self.assertNotIn("[!NOTE]", payload["body"])
         self.assertEqual(payload["body"], "Problem: crashed on empty payload.\n")
 
+    def test_pr_create_passes_attach_through_to_gh(self) -> None:
+        proc = run_gh_post(
+            "pr-create",
+            "--title",
+            "fix: avoid nil panic",
+            "--body",
+            "![before](./before.png)",
+            "--attach",
+            "./before.png#Before",
+            "--attach",
+            "./after.png",
+            "--dry-run",
+        )
+        self.assertEqual(proc.returncode, 0, msg=proc.stderr)
+        command = json.loads(proc.stdout)["command"]
+        self.assertEqual(
+            command[command.index("--attach") :],
+            ["--attach", "./before.png#Before", "--attach", "./after.png", "--body-file", "<body-file>"],
+        )
+
     def test_pr_edit_allows_title_only_and_rejects_empty(self) -> None:
         p_ok = run_gh_post("pr-edit", "42", "--repo", "acme/web", "--title", "fix: clearer title", "--dry-run")
         self.assertEqual(p_ok.returncode, 0, msg=p_ok.stderr)
