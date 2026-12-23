@@ -97,6 +97,9 @@ exit-2 rules before calling `orca orchestration worker-start`:
 | Loop reviewer | `antigravity` (`gemini-4-neon`) | `high` | `--role reviewer` sets defaults and adds read-only fence |
 | Copywriter (large passes) | `antigravity` (`gemini-4-neon`) | `medium` | `--role copywriter` sets defaults, adds read-only fence, and injects `unslop` (frontmatter stripped) |
 
+`--as` picks a model by short name instead: `flash` (DeepSeek), `sonnet`,
+`opus`, or `neon` (Gemini). The names live in `MODEL_ALIASES` in the same script.
+
 Escalation when a worker stalls: let it self-verify with a check, raise effort
 one notch, switch to `gemini-4-neon` (`high`, then `xhigh`), then step up to a
 Claude model at `high` or below.
@@ -129,6 +132,8 @@ dependencies:
   Session reads every issue and comment (`playbooks/epic-kickoff.md`), gets your
   approval on the batch, spawns an Opus 5.5 Orchestrator (`playbooks/main-session.md`),
   and surfaces only open items in `needs-you`.
+- **Hand off one task:** Say `/worker flash <task>` or "spin a worker on sonnet to
+  do that". Only an explicit request for a worker triggers it.
 - **Ship a single change hands-off:** Say `full send` (full proof, risk-gated
   cross-family review, PR, babysit, merge), `full send fast` (skip review and
   take green CI as proof for non-UI work), or `full stop` (do everything except
@@ -148,6 +153,7 @@ dependencies:
 | Skill | Say | What it does |
 |---|---|---|
 | `zoz-mode` | "zoz mode" | Operating mode with Main Session / Orchestrator / Worker noise separation, delegation rules, settings, scripts, and playbooks. |
+| `worker` | `/worker flash ...` / "spin a worker on sonnet" | Hands one task to one Orca worker on `flash`, `sonnet`, `opus`, or `neon` through `dispatch-worker`, then checks the result. |
 | `full-send` | "full send" / "full send fast" / "full stop" | Runs a change end-to-end autonomously: proves it, runs risk-gated review, files it, babysits it, and merges it (fast skips review for non-UI; stop leaves PR merge-ready). |
 | `loop-review` | "loop review" | Cross-family adversarial review loop with `git patch-id` rebase persistence and execution-proven mode (proof level 4+). |
 | `file-pr` | "file a PR" | Files a problem-first PR through `gh-post`, with side-by-side Light/Dark screenshot tables and model attribution. |
@@ -167,6 +173,7 @@ Skill dependencies:
 - `zoz-mode` calls `correct`, `reflect`, `loop-review`, `file-pr`,
   `babysit-pr`, `no-comments`, `unslop`, `create-verification-skill`, and
   `maintain-verification-skill`.
+- `worker` uses `zoz-mode/scripts/dispatch-worker`.
 - `full-send` calls `loop-review`, `file-pr`, and `babysit-pr`.
 - `takeover` calls `file-pr`, `babysit-pr`, and `leaving-pr-comments`.
 - `file-pr` and `babysit-pr` call `leaving-pr-comments`.

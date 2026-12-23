@@ -418,6 +418,42 @@ class TestDispatchWorker(unittest.TestCase):
             self.assertNotIn("--model", cmd)
             self.assertNotIn("--effort", cmd)
 
+    def test_as_resolves_short_model_names(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            flash = "opencode-go/deepseek-v4.1-flash-fast"
+            cases = [
+                (("--as", "flash"), "pi", flash, "high"),
+                (("--as", "sonnet"), "claude", "sonnet", "medium"),
+                (("--as", "opus"), "claude", "opus", "medium"),
+                (("--as", "neon"), "antigravity", "gemini-4-neon", "high"),
+                (("--as", "flash", "--effort", "max"), "pi", flash, "max"),
+                (("--as", "opus", "--role", "visual"), "claude", "opus", "medium"),
+                (("--as", "neon", "--role", "copywriter"), "antigravity", "gemini-4-neon", "medium"),
+            ]
+            for extra, agent, model, effort in cases:
+                proc = run_dispatch(*dispatch_args(tmp_path, *extra, "--dry-run"))
+                self.assertEqual(proc.returncode, 0, msg=f"{extra}: {proc.stderr}")
+                cmd = json.loads(proc.stdout)["command"]
+                self.assertEqual(cmd[cmd.index("--agent") + 1], agent, msg=extra)
+                self.assertEqual(cmd[cmd.index("--model") + 1], model, msg=extra)
+                self.assertEqual(cmd[cmd.index("--effort") + 1], effort, msg=extra)
+
+    def test_as_rejects_unknown_names_conflicts_and_policy_violations(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            tmp_path = Path(tmp)
+            cases = [
+                (("--as", "gpt"), "invalid choice"),
+                (("--as", "sonnet", "--agent", "pi"), "cannot be combined"),
+                (("--as", "sonnet", "--model", "opus"), "cannot be combined"),
+                (("--as", "opus", "--effort", "max"), "max allowed is high"),
+                (("--as", "flash", "--role", "visual"), "never pi"),
+            ]
+            for extra, message in cases:
+                proc = run_dispatch(*dispatch_args(tmp_path, *extra, "--dry-run"))
+                self.assertEqual(proc.returncode, 2, msg=extra)
+                self.assertIn(message, proc.stderr, msg=extra)
+
     def test_rejects_spec_and_out_spec_inside_git_repo(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
             base = Path(tmp)

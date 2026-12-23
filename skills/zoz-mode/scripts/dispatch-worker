@@ -3,6 +3,7 @@
 
 Replaces repeated prose in delegation specs by:
   - Owns per-role default agent, model, and effort routing (ROLE_DEFAULTS).
+  - Maps short model names to an agent, model, and effort (MODEL_ALIASES, --as).
   - Prepends worker.md (or orchestrator.md for --role orchestrator) to every spec.
   - Prepends a strict read-only fence for reviewer and copywriter roles.
   - Enforces hard delegation rules before calling `orca orchestration worker-start`:
@@ -64,6 +65,28 @@ ROLE_DEFAULTS: dict[str, dict[str, str]] = {
         "effort": "medium",
     },
 }
+MODEL_ALIASES: dict[str, dict[str, str]] = {
+    "flash": {
+        "agent": "pi",
+        "model": "opencode-go/deepseek-v4.1-flash-fast",
+        "effort": "high",
+    },
+    "sonnet": {
+        "agent": "claude",
+        "model": "sonnet",
+        "effort": "medium",
+    },
+    "opus": {
+        "agent": "claude",
+        "model": "opus",
+        "effort": "medium",
+    },
+    "neon": {
+        "agent": "antigravity",
+        "model": "gemini-4-neon",
+        "effort": "high",
+    },
+}
 CLAUDE_FORBIDDEN_EFFORTS = {"xhigh", "max", "ultracode"}
 CALLER_WORKTREE_SELECTORS = {"current", "active"}
 
@@ -107,6 +130,14 @@ def resolve_target(role: str, agent: str, model: str, effort: str) -> tuple[str,
     resolved_model = model or (defaults["model"] if same_agent else "")
     resolved_effort = effort or (defaults["effort"] if same_agent else "")
     return resolved_agent, resolved_model, resolved_effort
+
+
+def resolve_alias(role: str, alias: str, effort: str) -> tuple[str, str, str]:
+    """Resolve --as. The role's own effort wins when the alias names its default model."""
+    target = MODEL_ALIASES[alias]
+    defaults = ROLE_DEFAULTS[role]
+    same_model = (target["agent"], target["model"]) == (defaults["agent"], defaults["model"])
+    return target["agent"], target["model"], effort or (defaults if same_model else target)["effort"]
 
 
 def git_toplevel_for(path: Path) -> Path | None:
@@ -390,6 +421,13 @@ def build_parser() -> argparse.ArgumentParser:
         action="store_true",
         help="Accept a parentless worktree in the caller's repo for genuinely unrelated work",
     )
+    parser.add_argument(
+        "--as",
+        dest="alias",
+        choices=tuple(MODEL_ALIASES),
+        default=None,
+        help="Short model name that sets agent, model, and default effort (replaces --agent and --model)",
+    )
     parser.add_argument("--agent", default="", help="Orca agent id (default: from ROLE_DEFAULTS for --role)")
     parser.add_argument("--model", default="", help="Model id (default: from ROLE_DEFAULTS for --role)")
     parser.add_argument("--effort", default="", help="Effort level (default: from ROLE_DEFAULTS for --role)")
@@ -418,7 +456,13 @@ def main(argv: Sequence[str] | None = None) -> int:
         print("dispatch-worker: --task-title is required", file=sys.stderr)
         return 2
 
-    args.agent, args.model, args.effort = resolve_target(args.role, args.agent, args.model, args.effort)
+    if args.alias:
+        if args.agent or args.model:
+            print("dispatch-worker: --as cannot be combined with --agent or --model", file=sys.stderr)
+            return 2
+        args.agent, args.model, args.effort = resolve_alias(args.role, args.alias, args.effort)
+    else:
+        args.agent, args.model, args.effort = resolve_target(args.role, args.agent, args.model, args.effort)
 
     errors = validate_policy(args.role, args.agent, args.effort or None)
     if errors:

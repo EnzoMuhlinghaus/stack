@@ -96,7 +96,8 @@ on `pi` for `--role visual`, a Claude effort above `high`, a `--spec-file` or
 is not your own worktree (`--parent <selector>` sets one, `--no-parent` accepts
 unrelated work; worktrees in other repos launch as-is). Pass `--role` to get
 the defaults below, and override `--agent`, `--model`, or `--effort` only when
-a task needs a different choice:
+a task needs a different choice (`--as flash|sonnet|opus|neon` sets agent and
+model by short name):
 
 - **Orchestrator (sub-worker of Main Session)**: `--role orchestrator`
   (`claude`, `claude-opus-5-5`, `medium`; pass `--effort high` only for
